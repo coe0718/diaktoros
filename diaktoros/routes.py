@@ -54,21 +54,32 @@ def _parse_for_write(path: pathlib.Path, raw: bytes | None) -> dict:
     return data
 
 
-# -- optimistic concurrency against writers that do not take our lock -----------------------
+# -- optimistic concurrency against writers that take no lock ------------------------------
 #
-# Hermes's own CLI/dashboard subscription writers rewrite this file without the plugin's
-# ``flock``. So every plugin read-modify-write records the file's identity when it reads, and
-# re-checks it immediately before ``os.replace``: if a native writer published in between, the
-# plugin re-reads and re-applies its edit instead of publishing a registry built from stale
-# bytes. What remains is the gap between that last check and the ``rename`` itself (a few
-# syscalls), plus a native writer that read *before* our publish and writes *after* it — that
-# one overwrites us, and only the intent record + self-heal (``route_intent``) repairs it.
+# Hermes's CLI, dashboard and MCP event writers hold ``CORE_LOCK`` across their whole
+# read-modify-write (hermes-agent#130918), and ``_registry_lock`` takes it too. An older Hermes
+# and a hand edit take no lock. So every plugin read-modify-write also records the file's identity
+# when it reads, and re-checks it immediately before ``os.replace``: if such a writer published in
+# between, the plugin re-reads and re-applies its edit instead of publishing a registry built from
+# stale bytes. What remains, for those writers only, is the gap between that last check and the
+# ``rename`` itself (a few syscalls), plus one that read *before* our publish and writes *after*
+# it — that one overwrites us, and only the intent record + self-heal (``route_intent``) repairs it.
 
+# The names are Hermes's (``hermes_cli.webhook``: ``_SUBSCRIPTIONS_FILENAME`` and its
+# ``_SUBSCRIPTIONS_LOCK_FILENAME`` beside it), fixed there: it writes no registry of another name.
+CORE_REGISTRY, CORE_LOCK = "webhook_subscriptions.json", ".webhook_subscriptions.lock"
 CONFLICT_RETRIES = 5
+HEAL_WAIT_SECONDS = 5       # a sweep goes on without the heal when a writer holds a lock longer
 
 
 class RegistryConflictError(OSError):
     """A non-cooperating writer kept changing the registry; nothing was published."""
+
+    published = False
+
+
+class RegistryBusyError(OSError):
+    """Another writer held a registry lock for the whole wait; nothing was read or published."""
 
     published = False
 
@@ -109,14 +120,14 @@ class _RegistryChanged(Exception):
     pass
 
 
-def _transact(path: pathlib.Path, edit):
+def _transact(path: pathlib.Path, edit, wait: float | None = None):
     """Locked, optimistic read-modify-write of the registry.
 
     ``edit(data)`` mutates the parsed registry in place and returns ``(write, result)``. It must
     be a pure function of ``data``: on a detected concurrent write it is re-run against the
     fresh bytes, so a native writer's edit survives alongside ours.
     """
-    with _registry_lock(path):
+    with _registry_lock(path, wait):
         for _ in range(CONFLICT_RETRIES):
             identity, raw = _snapshot(path)
             data = _parse_for_write(path, raw)
@@ -135,18 +146,39 @@ def _transact(path: pathlib.Path, edit):
 
 
 @contextmanager
-def _registry_lock(path: pathlib.Path):
-    """Serialize cooperating plugin writers on a persistent sibling inode.
+def _registry_lock(path: pathlib.Path, wait: float | None = None):
+    """Serialize registry writers: the plugin's own lock, then Hermes's, always in that order.
 
-    Hermes CLI/dashboard subscription writers do not take this lock.
+    The plugin's lock is kept so an older plugin still running beside this one is excluded too.
+    Hermes's is taken only for the one file Hermes writes: a registry of any other name has no
+    Hermes writer to wait for, and its own name could be the lock file's (review of #3482).
+    ``wait``: seconds to wait for both before ``RegistryBusyError``; None waits for ever.
     """
     hostdirs.ensure(path.parent)
-    lock = path.with_name(path.name + ".lock")
+    until = None if wait is None else time.monotonic() + wait
+    with _flocked(path.with_name(path.name + ".lock"), until):
+        if path.name.casefold() != CORE_REGISTRY:       # any case: a filesystem may not tell them apart
+            yield
+            return
+        with _flocked(path.with_name(CORE_LOCK), until):
+            yield
+
+
+@contextmanager
+def _flocked(lock: pathlib.Path, until: float | None):
+    """Hold ``flock`` on a persistent, private lock file, waiting to ``until`` (monotonic) at most."""
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lock, flags, 0o600)
     try:
         os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if until is None else fcntl.LOCK_NB))
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise RegistryBusyError(f"another program holds {lock}") from None
+                time.sleep(0.05)
         yield
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -533,7 +565,8 @@ def heal_entries(expected: dict[str, dict], fields, owned,
     when missing, or present and still ``owned(entry)`` (one of this plugin's gate scripts);
     reported as a conflict — never overwritten — when something else now holds the name.
     Other names in the registry are not read for anything but preservation. A malformed
-    registry raises (fail closed) exactly like every other plugin write.
+    registry raises (fail closed) exactly like every other plugin write. A lock held for
+    ``HEAL_WAIT_SECONDS`` raises ``RegistryBusyError``: the sweep this runs in must go on.
 
     ``profiles`` (name → the loop config's profile) puts the profile through
     ``profile_verdict`` (#1446), only for a route that is missing or still ``owned``: a
@@ -577,7 +610,7 @@ def heal_entries(expected: dict[str, dict], fields, owned,
                 restored[name] = diff
         return bool(restored), (restored, conflicts, refreshed)
 
-    return _transact(subs_path(), edit)
+    return _transact(subs_path(), edit, HEAL_WAIT_SECONDS)
 
 
 def _merged(live: dict, want: dict, watched) -> dict:

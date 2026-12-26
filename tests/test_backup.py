@@ -1028,6 +1028,7 @@ class LockInventory(unittest.TestCase):
         "pdm.lock": "a dependency lockfile",
         "auth.lock": "a Hermes profile's own file, copied by seat_model",
         "gateway.lock": "a Hermes gateway's own lock in a profile home, only probed by doctor",
+        ".webhook_subscriptions.lock": "Hermes's own route registry lock, beside that registry",
         "fetch.lock": "lives in the deps cache, not a state directory",
         "ownership.lock": "native recovery lease inside a private cleanup pool or volume",
         "disposal.lock": "native creator lease inside a private cleanup volume",
