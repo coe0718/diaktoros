@@ -30,7 +30,7 @@ from ..gate import shims as gate_shims
 from ..config import install_marker
 from ..doctor import hook_checks
 from . import common as cli_common
-from . import host_lock
+from . import host_lock, start_declined
 from .common import SHARED_JOB_NAME, SHARED_JOB_NAMES, SHIM
 
 
@@ -1106,6 +1106,7 @@ def _uninstall_config(loop: dict, target: pathlib.Path | None, keep_hooks: bool,
             left.append(f"the state directory {target} (not attempted)")
             commands.append(f"rm -rf -- {shlex.quote(str(target))}")
         return _uninstall_incomplete(removed, left, keep_hooks, commands)
+    start_declined.gone(loop["id"])     # the wizard's kept noes for it: nothing is left behind
     print(f"config removed: {path}")
     removed.append("config")
     return None

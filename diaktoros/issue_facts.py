@@ -422,11 +422,13 @@ def _top_items(lines: list[str]) -> list[str]:
     is still top level, a bullet under ``1. item`` needs three spaces to nest, and an item that
     dedents is the new level. Prose after a blank line, not indented into the open item, ends it
     too; prose with no blank line before it is the item's own text. A marker alone on its line
-    starts an item whose text is the next line, indented past it (fourth review)."""
-    open_items, blank, out, empty = [], False, [], False
+    starts an item whose text is the next line, indented past it (fourth review), or the first
+    line after the headings, breaks and quotes there, which are no text of its own (#3428)."""
+    open_items, blank, out, quote = [], False, [], []
+    bare = 0                                  # 1 after a marker alone, 2 once a rule came after it
     for line in lines:
         if not line.strip():
-            blank = True
+            blank, quote = True, []
             continue
         indent = md_fences.indent(line)
         found = md_fences.item_of(line, indent, open_items)       # no code (F9), no ``- - -``
@@ -434,15 +436,22 @@ def _top_items(lines: list[str]) -> list[str]:
         if found or blank or rule:
             while open_items and indent < open_items[-1]:
                 open_items.pop()
-        if empty and not found and not blank and open_items and indent >= open_items[-1]:
+        lazy = bool(quote) and not found and not rule and md_fences.runs_on(quote)
+        if found or not open_items or indent < open_items[-1] and not quote or blank and bare == 1:
+            bare = 0                          # the bare marker's item has no text
+        elif bare and rule:
+            bare = 2
+        elif bare and not lazy and indent >= open_items[-1]:
             out.append(line)                  # the text of a top-level item's bare marker
-        empty = False
+            bare = 0
+        quoted = bool(rule) and line.lstrip().startswith(">")
+        quote = [*quote, line] if bare and quoted else quote[-1:] if lazy else []
         if found:
             if not open_items:
-                empty = found.group(3) is None
-                out += [] if empty else [line]
+                bare = int(found.group(3) is None)
+                out += [] if bare else [line]
             open_items.append(md_fences.item_col(found))
-        blank = bool(rule) and not line.lstrip().startswith(">")  # no text runs on from it
+        blank = bool(rule) and not quoted     # no text runs on from it
     return out
 
 

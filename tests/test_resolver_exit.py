@@ -156,13 +156,15 @@ class Exit(test_seat_models.Base):
         import signal
         pid_file, cut_off = self.root / "writer.pid", self.root / "writer.cut-off"
         writer = (
-            "import os, pathlib, signal\n"
+            "import os, signal, time\n"
             "signal.signal(signal.SIGPIPE, signal.SIG_IGN)\n"
             "try:\n"
             "    while True:\n"
             "        os.write(2, b'x' * 65536)\n"
             "except OSError as exc:\n"
-            f"    pathlib.Path({str(cut_off)!r}).write_text(type(exc).__name__)\n")
+            f"    with open({str(cut_off)!r}, 'w') as record:\n"
+            "        time.sleep(0.5)\n"              # the file is there and empty, on every run (#3437)
+            "        record.write(type(exc).__name__)\n")
         self.hermes_does("""
             import atexit, os, pathlib, sys
             def leave_one_writing():
@@ -179,7 +181,8 @@ class Exit(test_seat_models.Base):
         self.assertEqual(got, "vendor/rev-model")
         self.assertLess(took, 30)
         deadline = time.monotonic() + 30
-        while not cut_off.exists() and time.monotonic() < deadline:
+        # The file exists before its text does: wait for the text, not the file.
+        while not (cut_off.exists() and cut_off.read_text()) and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertEqual(cut_off.read_text() if cut_off.exists() else "still writing",
                          "BrokenPipeError")

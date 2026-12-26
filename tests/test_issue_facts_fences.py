@@ -53,6 +53,32 @@ class Fences(Mocked):
         after = "- two: met\n  ---\nprose\n  - three: export flag\n"       # nor does prose run on
         self.assertIn('"- three: export flag" has no status', check(after))
 
+    def test_a_rule_line_under_a_bare_marker_is_no_requirement(self):
+        """Nor does it hide the item's own text after it (#3428)."""
+        self.assertEqual(check("100.\n     # context heading\n"), "")
+        self.assertIn('"three: export flag" has no', check("100.\n     # context\n     three: export flag\n"))
+        for inside in ("- - -", "---", "* * *", "> quoted", "> quoted\n  more of it", "---\n  > quoted",
+                       "> quoted\nmore of it"):
+            with self.subTest(inside):
+                self.assertEqual(check(f"-\n  {inside}\n"), "")
+                self.assertEqual(check(f"-\n  {inside}\n\nprose\n"), "")
+                self.assertIn('"three: export flag" has no status',
+                              check(f"-\n  {inside}\n\n  three: export flag\n"))
+        for body in ("-\n  ---\n  three: export flag\n", "-\n  three: export flag\n"):
+            self.assertIn('"three: export flag" has no status', check(body))
+
+    def test_text_runs_on_only_from_a_quote_with_an_open_paragraph(self):
+        """Review of #3434: after any other quote the line is the item's own text."""
+        shut = (">", "> # title", "> ---", "> text\n  >", "> text\n  > ===", "> ```\n  > code",
+                "> ```\n  > code\n  > ```", ">     code", "> -", "> - # title", "> > # title",
+                "> - ```\n  >   code", "> [a]: /url", "> [a]:\n  > /url", "> [a]: /url\n  > 'title'", "> <?php\n  > code")
+        for quote, own in (*((q, True) for q in shut), ("> text", False), ("> - text", False),
+                           ("> > text", False), ("> # title\n  > text", False)):
+            with self.subTest(quote):
+                self.assertEqual("three: export flag" in check(f"-\n  {quote}\n  three: export flag\n"), own)
+                manual = issue_facts.manual_items(f"## Manual checks\n-\n  {quote}\n  Check layout\n")
+                self.assertEqual(manual, ["check layout"] if own else [])
+
     def test_a_status_inside_a_fence_counts_for_nothing(self):
         self.assertIn("`not met` requirement", check("- two: not met\n"))       # control
         self.assertEqual(check("```\n- two: not met\n```\n"), "")

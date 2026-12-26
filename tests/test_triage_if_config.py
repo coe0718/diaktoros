@@ -145,7 +145,10 @@ class Refused(Fixture):
 
     def test_it_binds_turning_triage_on_and_nothing_beside_it(self):
         for extra, said in ((("--dry-run",), "--dry-run was given beside it"),
-                            (("--admin-token", "owner"), "--admin-token was given beside it")):
+                            (("--admin-token", "owner"), "--admin-token was given beside it"),
+                            (("--admin-token", ""), "--admin-token was given beside it"),
+                            (("--admin-token", "owner", "--admin-token="),
+                             "--admin-token was given beside it")):
             with self.subTest(extra=extra):
                 rc, out = self.bound(*extra)
                 self.assertEqual(rc, 2, out)

@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_try_command  # noqa: E402
 import test_try_turn  # noqa: E402
-from diaktoros import seat_model, wizard_steps  # noqa: E402
+from diaktoros import seat_model, wizard_finish, wizard_steps  # noqa: E402
 from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
 from diaktoros.cli import setup_command, start_command, start_profile, start_resume  # noqa: E402
 
@@ -142,6 +142,9 @@ class Start(unittest.TestCase):
         self.assertEqual([step.key for step in rungs], ["preflight", "try", "review", "fix", "finish"])
         for number, step in enumerate(rungs):
             self.assertIn(f"  {number}. {step.title}: {step.result}.\n", out)
+        for part in wizard_finish.PARTS:               # the finish step's further parts, under it
+            self.assertIn(f"     Then, if you want it, {part.title.lower()}: {part.result}.\n", out)
+        self.assertLess(out.index("  4. Finish the loop"), out.index("Then, if you want it, label new issues"))
         self.assertIn("  Or all at once, with webhooks: install a loop with `hermes dk setup`.\n", out)
         self.assertNotIn("4. Install a loop", out)
         self.assertIn(f"It needs {wizard_steps.step('review').needs}.", out)

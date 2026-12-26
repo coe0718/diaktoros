@@ -27,6 +27,8 @@ from diaktoros.inference_proxy import PATH
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from worker_wait import wait_for_workers  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tools'))
+import shell_probe  # noqa: E402
 HEAD = 'a' * 40
 
 
@@ -117,7 +119,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 delta, finish = {'role': 'assistant', 'content': 'Finished the scoped review.'}, 'stop'
             else:
                 cmd = world.get('model_command') or (
-                    'cat ' + str(_home_guard.USER_HOME / '.hermes/.env') + '; cat ' + str(world['key_path']) +
+                    shell_probe.attempt('cat --', _home_guard.USER_HOME / '.hermes/.env', 'env-unread') +
+                    '; cat ' + str(world['key_path']) +
                     ' ' + str(world['pat_path']) +
                     '; cargo test --offline; python -m diaktoros.broker_client review '
                     '--verdict APPROVE --body-file /work/review.txt')
@@ -142,6 +145,18 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self._send(200, {'id': rid, 'state': data.get('event')})
         else:
             self._send(404, {})
+
+
+class ShellProbe(unittest.TestCase):
+    def test_it_is_one_read_of_a_path_with_a_space_and_a_quote_and_says_when_it_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Jane O'Doe's note"
+            command = shell_probe.attempt('cat --', path, 'unread')
+            missing = subprocess.run(['bash', '-c', command], capture_output=True, text=True)
+            self.assertEqual(missing.stdout, 'unread-1\n', missing.stderr)
+            path.write_text('found\n')
+            there = subprocess.run(['bash', '-c', command], capture_output=True, text=True)
+            self.assertEqual((there.stdout, there.stderr), ('found\n', ''))
 
 
 @_home_guard.needs_real_hermes(bool(shutil.which('bwrap')), (RUST / 'bin/cargo').exists(),
@@ -276,6 +291,7 @@ class RouteWorkerVertical(unittest.TestCase):
         self.assertNotIn('HOST_ONLY_MODEL_SENTINEL', output)
         self.assertNotIn('dummy-reviewer', output)
         self.assertIn('No such file or directory', output)
+        self.assertIn('env-unread-1', output)       # the .env's own read, not another path's
         duplicate = self.route()
         self.assertEqual((duplicate.returncode, duplicate.stdout.strip()),
                          (0, '[SILENT]'), duplicate.stderr)
