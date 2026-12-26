@@ -211,10 +211,11 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    one review (step 1), since that asks for a GitHub token; a no there ends the run with
    nothing changed. A run that named a pull request (`--pr`) is not asked: it goes on.
 
-   A no to a part is remembered for that loop, and the part is not offered to it again. To be
-   asked again, give the part's flag (`--adjudicator-profile`, or any `--triage-` flag). The no
-   is kept in a file of Diaktoros's own under the Hermes home, not in the loop's config, and
-   `uninstall` removes it with the loop.
+   A no when a part is offered is remembered for that loop, and the part is not offered to it
+   again. To be asked again, give the part's flag (`--adjudicator-profile`, or any `--triage-`
+   flag). The no is kept in a file of Diaktoros's own under the Hermes home, not in the loop's
+   config, and `uninstall` removes it with the loop. A no at the part's last question, after it
+   says what will change, is not kept: a later run offers the part again.
 
 The whole loop all at once, with webhooks, is [`setup`](#setup) itself. The wizard does not
 install it; webhooks are to follow as a further part of step 4.

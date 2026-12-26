@@ -1173,10 +1173,10 @@ Once a loop has a fixer, the **Finish the loop** step says where each loop stand
 still have (an adjudicator, labels on new issues), with `hermes dk start --repo=...` for a loop
 the terminal would offer one to. Under the steps it has boxes for one such loop, only for what
 that loop lacks and all optional: name a profile, whose issues, which labels, and **Show the
-command** returns the full `hermes dk start` command. A loop you said no for is said to be, and
-naming a profile in its box is how to be asked again. A loop that shares its repository with
-another gets no boxes: `hermes dk start` cannot tell them apart, so the page names the two
-commands that add the parts by the loop's id. This step asks for no token; if you decline
+command** returns the full `hermes dk start` command. Where you said no to an offer, the page
+says so, and naming a profile in that part's box is how to be asked again. A loop that shares its
+repository with another gets no boxes: `hermes dk start` cannot tell them apart, so the page names
+the two commands that add the parts by the loop's id. This step asks for no token; if you decline
 everything the command offers, the wizard asks before it goes on to one review, which does.
 
 **Make it here** has Hermes make that profile. Choose one of the providers Hermes says are signed
