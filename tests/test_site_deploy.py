@@ -190,6 +190,18 @@ class DeploySite(unittest.TestCase):
             self.assertLess(job.find("- name: " + lay), job.find("- name: " + check))
         self.assertLess(ci.find("uses: actions/jekyll-build-pages@v1"), ci.find("- name: " + lay))
 
+    def test_both_builds_point_the_docs_source_links_at_github(self):
+        # #3431: after the lay-over and before the check, in the deploy and in CI alike.
+        ci = {name: "\n".join(lines)
+              for name, lines in jobs((WORKFLOW.parent / "ci.yml").read_text()).items()}["site-artifact"]
+        links = "Point the docs' source links at GitHub"
+        for job in (ci, self.jobs["build"]):
+            self.assertIn("run: python3 tools/site_links.py site", step(job, links))
+            self.assertNotIn("continue-on-error", step(job, links))
+            order = [job.find("- name: " + name) for name in (
+                "Lay the launch page over the docs", links, "The artifact serves the poster under /diaktoros/")]
+            self.assertTrue(-1 < order[0] < order[1] < order[2], order)
+
     def test_the_poster_holds_its_space_without_script_or_a_fast_connection(self):
         # #3044: the size attributes give the box its 2:1 shape before a byte arrives; CSS only
         # scales it (width 100%, height auto), so nothing moves when it loads, and no script is

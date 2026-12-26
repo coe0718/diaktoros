@@ -142,6 +142,9 @@ jobs:
           cp -R _jekyll/. site/
           cp -R docs/site/. site/
           test -f site/index.html && test -f site/docs/assets/diaktoros-poster.webp && test -f site/docs/commands.html
+      # The docs link source as it is laid out on GitHub; on the site those are 404s or downloads (#3431).
+      - name: Point the docs' source links at GitHub
+        run: python3 tools/site_links.py site
       - name: The artifact serves the poster under /diaktoros/
         run: python3 tools/site_artifact.py site
 

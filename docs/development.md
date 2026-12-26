@@ -300,6 +300,10 @@ does. It fails unless the poster answers `200 image/webp` with the bytes `poster
 carry (#3044), and it fails if a `poster.js` is still in the artifact or named by the page. The
 deploy runs the same check before it uploads.
 
+Before that check, both run `tools/site_links.py` on the artifact (#3431). Link source from these
+docs as it is on GitHub, such as `../ruff.toml`: the step points those links at GitHub on the site,
+and it fails on a docs link that leads nowhere.
+
 A site defect the suite finds before its fix lands goes in `KNOWN_DEFECTS` in
 `tests/browser/test_site_browser.py`: the test's name, the issue, and the text its failing
 assertion carries. That test then passes only while it fails for that reason at both widths. Any

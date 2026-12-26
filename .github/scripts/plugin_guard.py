@@ -80,10 +80,11 @@ def _first(node) -> int:
     return min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", ()))])
 
 
-def reviewed_check(findings, listed: list[dict], plugin: Path) -> tuple[list[str], str]:
-    """(what differs, the catalog block) for the high findings against the reviewed list. A
-    finding is known by its rule, its file, its context's digest and its place in that context,
-    each as many times as found."""
+def reviewed_check(findings, listed: list[dict], plugin: Path) -> tuple[list[str], str, list[dict]]:
+    """(what differs, the catalog block, the block's items) for the high findings against the
+    reviewed list. The items are what ``catalog_verdict`` tries with Hermes. A finding is known by
+    its rule, its file, its context's digest and its place in that context, each as many times as
+    found."""
     def around(file: str, line: int) -> tuple[str, str, int]:
         try:
             return context((plugin / file).read_text(encoding="utf-8", errors="replace"), file, line)

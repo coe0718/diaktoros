@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_start_fix as fix  # noqa: E402
-from diaktoros.cli import as_seen, start_finish  # noqa: E402
+from diaktoros.cli import as_seen, start_declined, start_finish  # noqa: E402
 
 GO, FIX, REVIEWED = fix.GO, fix.FIX, fix.REVIEWED
 FIXED = [*REVIEWED, "y", FIX, "fixer", "y", ""]         # the fix step, said yes to; pushes left off
@@ -32,11 +32,21 @@ class Finish(fix.Fix):
         self.found, self.has_finish, self.differs_finish = (LOOP, SEEN), "asked", ""
         # No loop is on disk (``setup`` is recorded), so this says what is: nothing to finish
         # until the fix step has added its fixer, unless a test puts one here from the start.
-        self.here = False
-        self.enterContext(mock.patch.object(start_finish, "unfinished", side_effect=lambda _repo: (
-            self.found if self.here or any("--add-fixer" in verb for verb in self.setups) else None)))
+        start_declined._write([])                       # no test's no is another test's
+        # ``triage``: whether the same loop is also offered the step's second part
+        # (tests/test_start_finish_triage.py); off here, so these are the adjudicator's alone.
+        self.here, self.triage = False, False
+        self.enterContext(mock.patch.object(start_finish, "unfinished", side_effect=self.unfinished))
         self.enterContext(mock.patch.object(
             start_finish, "_in_place", side_effect=lambda *_a: (self.has_finish, self.differs_finish)))
+
+    def unfinished(self, _repo, part="adjudicator"):
+        there = self.here or any("--add-fixer" in verb for verb in self.setups)
+        if part == "triage":
+            return self.found if there and self.triage else None
+        return self.found if there and not self.adjudicated else None
+
+    adjudicated = False                 # a test may say the loop has its adjudicator already
 
     def turned_on(self, profile="arbiter") -> tuple:
         return ("set", "--loop=widgets", f"--adjudicator-profile={profile}",
@@ -88,7 +98,7 @@ class Adds(Finish):
                 code, out = self.start(typed=[*FIXED, *typed])
                 self.assertEqual(code, 0, out)
                 self.assertEqual(self.after_fix(), [])
-                self.assertIn("Stopping here is fine: the loop goes on as it is, with no "
+                self.assertIn("That is fine: the loop goes on as it is, with no "
                               "adjudicator. When you want one: `hermes dk set --loop widgets "
                               "--adjudicator-profile PROFILE`.", out)
 
@@ -181,6 +191,37 @@ class Later(Finish):
         self.assertIn("Going on with one review, which changes nothing here.", out)
         self.assertNotIn("with no adjudicator. When you want one", out)   # that is the step's own stop
         self.assertIn("== the review it would post:", out)
+
+    def test_a_no_is_remembered_and_the_part_is_not_offered_to_that_loop_again(self):
+        code, out = self.start(typed=["acme/widgets", "n", fix.TOKEN, "7", "n"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("   Kept: this loop is not offered an adjudicator again. To be asked: "
+                      "`hermes dk start --adjudicator-profile PROFILE`.\n", out)
+        self.assertTrue(start_declined.has(self.found[0], "adjudicator"))
+        self.prompts.clear()
+        code, out = self.start(typed=["acme/widgets", fix.TOKEN, "7", "n"])     # no question now
+        self.assertEqual((code, self.setups), (0, []), out)
+        self.assertEqual(self.asked()[1], fix.review.base.TOKEN_Q)
+        self.assertNotIn('The next step is "Finish the loop"', out)
+        self.assertNotIn("Going on with one review", out)      # nothing was asked to go on from
+        self.assertIn("== the review it would post:", out)
+        other = {**self.found[0], "id": "second"}               # another loop is still asked
+        self.assertFalse(start_declined.has(other, "adjudicator"))
+        self.assertFalse(start_declined.has(self.found[0], "triage"))
+
+    def test_the_parts_flag_is_asking_and_drops_the_kept_no(self):
+        start_declined.said_no(self.found[0], "adjudicator")
+        self.prompts.clear()
+        code, out = self.start("--adjudicator-profile", "arbiter", typed=["acme/widgets", "y", "y"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.asked()[1:], [LATER, ADD])
+        self.assertEqual(self.setups, [self.turned_on()])
+        self.assertFalse(start_declined.has(self.found[0], "adjudicator"))
+
+    def test_a_no_at_the_last_question_is_not_kept(self):
+        code, out = self.start(typed=["acme/widgets", "y", "arbiter", "n"])
+        self.assertEqual((code, self.setups), (0, []), out)
+        self.assertFalse(start_declined.has(self.found[0], "adjudicator"))
 
     def test_nobody_to_ask_and_it_is_not_offered(self):
         self.terminal = False

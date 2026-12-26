@@ -10,7 +10,8 @@ keeps an uninstall out, is ``cmd_triage``'s own: ``host_lock``.)
 
 It goes with ``--enable`` and with nothing that is not that one change: not ``--disable``, not
 ``--dry-run``, and not ``--admin-token``, whose hook work talks to GitHub and is not done under
-the config lock. An empty or malformed value is refused; it is not the flag left out.
+the config lock. An empty or malformed value is refused; it is not the flag left out, and
+neither is an empty ``--admin-token``.
 """
 from __future__ import annotations
 
@@ -42,7 +43,8 @@ def wrong(args) -> str:
     if not args.enable:
         return (f"refused: {as_seen.FLAG} binds turning triage on: give --enable with it; "
                 "nothing written")
-    beside = [flag for name, flag in APART if getattr(args, name, None)]
+    # Given, not truthy: an empty ``--admin-token`` is not the flag left out (#3440).
+    beside = [flag for name, flag in APART if getattr(args, name, None) not in (None, False)]
     if beside:
         return (f"refused: {as_seen.FLAG} binds the one change that turns triage on, and "
                 f"{', '.join(beside)} was given beside it; run that apart. Nothing written")
