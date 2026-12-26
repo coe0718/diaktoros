@@ -1169,6 +1169,16 @@ that Hermes does not have yet is said, with Hermes's own two commands that make 
 again** asks the host again, about the boxes as they are too. It never takes a GitHub token and
 runs no step: the terminal asks for each token.
 
+Once a loop has a fixer, the **Finish the loop** step says where each loop stands: what it can
+still have (an adjudicator, labels on new issues), with `hermes dk start --repo=...` for a loop
+the terminal would offer one to. Under the steps it has boxes for one such loop, only for what
+that loop lacks and all optional: name a profile, whose issues, which labels, and **Show the
+command** returns the full `hermes dk start` command. A loop you said no for is said to be, and
+naming a profile in its box is how to be asked again. A loop that shares its repository with
+another gets no boxes: `hermes dk start` cannot tell them apart, so the page names the two
+commands that add the parts by the loop's id. This step asks for no token; if you decline
+everything the command offers, the wizard goes on to one review, which does.
+
 **Make it here** has Hermes make that profile. Choose one of the providers Hermes says are signed
 in and one of its models, or keep the default profile's. A confirmation lists the exact Hermes
 commands, which run on the host, and the page then says whether Hermes can review with the
