@@ -178,6 +178,17 @@ class DeploySite(unittest.TestCase):
         payload = base64.b64decode(re.search(r"base64,([A-Za-z0-9+/=]+)", old.read_text())[1])
         self.assertEqual(hashlib.sha256(payload).hexdigest(), POSTER_SHA256)
 
+    def test_the_launch_page_is_published_once_and_its_docs_links_have_a_page(self):
+        # Jekyll copies docs/site/ too. That copy at /docs/site/ is a folder off from its own links.
+        lay = "cp -R _jekyll/. site/", "rm -rf site/docs/site ", "cp -R docs/site/. site/"
+        for text in (self.text, (WORKFLOW.parent / "ci.yml").read_text()):
+            at = [text.find(line) for line in lay]
+            self.assertTrue(-1 < at[0] < at[1] < at[2], at)
+        root = WORKFLOW.parents[2]
+        linked = re.findall(r'href="(docs/[\w-]+)\.html', (root / "docs/site/index.html").read_text())
+        self.assertTrue(linked)
+        self.assertEqual([page for page in linked if not (root / f"{page}.md").is_file()], [])
+
     def test_ci_checks_the_artifact_the_deploy_builds(self):
         # #3044: CI's site-artifact job builds and lays over exactly as the deploy does, then
         # fetches the poster under /diaktoros/; the deploy runs the same check before uploading.

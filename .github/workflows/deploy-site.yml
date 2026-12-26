@@ -125,6 +125,7 @@ jobs:
         run: |
           mkdir site
           cp -R _jekyll/. site/
+          rm -rf site/docs/site      # Jekyll's second copy of the launch page, its links a folder off
           cp -R docs/site/. site/
           test -f site/index.html && test -f site/docs/assets/diaktoros-poster.webp && test -f site/docs/commands.html
       # The docs link source as it is laid out on GitHub; on the site those are 404s or downloads (#3431).
