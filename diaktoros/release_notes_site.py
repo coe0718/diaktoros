@@ -14,6 +14,7 @@ import re
 from collections import Counter
 
 from .gh import status_of
+from .release_notes import _release
 from .release_notes_entry import KINDS, NOTE_MAX
 from .release_notes_text import split
 
@@ -50,7 +51,8 @@ def site(data: dict, get, cards: int = CARDS) -> dict:
     to, repo = data["to"], f"https://github.com/{data['repo']}"
     gaps = list(data["gaps"])
     version = _version(data["repo"], to, get, gaps)
-    release = to["release"] or {}
+    # A default branch may be the version (#3476): its release was not read, as no `--to` named it.
+    release = to["release"] or (_release(data["repo"], version, get, gaps) if version else None) or {}
     out = {"version": version, "headline": "", "since": data["since"]["tag"],
            "released": (str(release.get("published_at") or "")[:10] or None
                         if version and release.get("kind") == "published" else None),

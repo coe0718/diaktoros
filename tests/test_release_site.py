@@ -107,6 +107,27 @@ class Site(unittest.TestCase):
             self.assertEqual(len(data["gaps"]), 1)
             self.assertIn("do not end at the tag v1.2.0 but at", data["gaps"][0])
 
+    def test_a_default_branch_at_the_tag_of_its_name_has_that_releases_date(self):
+        # #3476: with no `--to` the version was given and its published release was not read.
+        self.h.pull(1, "a", labels=HIGH)
+        self.h.default_branch, self.h.tags = "v1.2.0", {"v1.2.0": self.h.commits[-1]["sha"]}
+        for release, released in (({"published_at": "2026-12-10T00:00:00Z"}, "2026-12-10"),
+                                  ({"published_at": "2026-12-10T00:00:00Z", "prerelease": True}, None),
+                                  (None, None)):             # a tag with no release is no gap
+            self.h.releases = {**self.h.releases, "v1.2.0": release}
+            if release is None:
+                del self.h.releases["v1.2.0"]
+            for argv in ((), ("--to", "v1.2.0")):
+                data = self.site(*argv)
+                self.assertEqual((data["version"], data["released"], data["gaps"]),
+                                 ("v1.2.0", released, []), (release, argv))
+        self.h.fail = {"/releases/tags/v1.2.0": f"HTTP 502 {TOKEN}"}
+        for argv in ((), ("--to", "v1.2.0")):
+            data = self.site(*argv)
+            self.assertEqual((data["version"], data["released"], data["gaps"]), ("v1.2.0", None, [
+                "the release for v1.2.0 could not be read (HTTP 502 [REDACTED]): whether it is "
+                "published is not known"]), argv)
+
     def test_a_target_that_could_not_be_asked_about_is_a_gap(self):
         self.h.fail = {"/commits/tags/v1.2.0": f"HTTP 502 {TOKEN}"}
         data = self.site("--to", "v1.2.0")
