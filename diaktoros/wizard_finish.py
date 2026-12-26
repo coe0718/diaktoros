@@ -5,6 +5,10 @@ decline. The adjudicator is ``wizard_steps.FINISH`` and is turned on with ``set`
 another verb turns on is a ``Step`` of its own here, so its questions are flags like every
 other answer and a test can check that the verb has the flags it is handed. A part is not in
 ``wizard_steps.STEPS``: both faces show it as part of the finish step, which is.
+
+``WEBHOOKS`` is the part that moves the loop off the watchdog's sweep and onto repository
+webhooks. It is several verbs (``cli/start_finish_webhooks``); the one named here is the
+``set`` that moves it, bound to the loop that was shown.
 """
 from __future__ import annotations
 
@@ -76,4 +80,45 @@ TRIAGE = Step("triage", "Label new issues", TRIAGE_ASKS,
               "GitHub account and no webhook", "triage",
               tuple(flag for _phrase, flags in TRIAGE_NEEDS for flag in flags))
 
-PARTS = (TRIAGE,)
+
+
+def _origin(text: str) -> str:
+    try:
+        config.webhook_host(text, required=True)
+    except config.ConfigError as exc:
+        return str(exc)
+    return ""
+
+
+WEBHOOKS_ASKS = (
+    Ask("webhook_host", "--webhook-host", "Address GitHub can reach your Hermes gateway at",
+        "its origin, as in https://hooks.example.com. GitHub posts each event there, so it "
+        "must be reachable from the internet", _origin, optional=True),
+    Ask("hook_admin", "--hook-admin", "GitHub login that manages the repository's webhooks",
+        "one this loop already has a token for, and an admin of the repository (a fine-grained "
+        "token: Webhooks, read and write). Left out: the account the loop reads with", _login,
+        optional=True),
+)
+
+WEBHOOKS_NEEDS = (
+    ("the address GitHub can reach your Hermes gateway at", ("--host",)),
+    ("an account the loop already has a token for that may manage the repository's webhooks",
+     ()),
+    ("and your say-so before the loop is changed", ("--loop", "--ingress", "--if-config")),
+)
+
+WEBHOOKS = Step("webhooks", "Hear of pull requests at once", WEBHOOKS_ASKS,
+                ", ".join(phrase for phrase, _flags in WEBHOOKS_NEEDS),
+                "the same loop, told of a pull request by GitHub when it happens, where the "
+                "watchdog's sweep found it some minutes later", "set",
+                tuple(flag for _phrase, flags in WEBHOOKS_NEEDS for flag in flags))
+
+PARTS = (TRIAGE, WEBHOOKS)
+
+
+def lacks(loop: dict, part: str) -> bool:
+    """Whether the loop is without ``part``: no route for the adjudicator or triage; for
+    ``"webhooks"``, it hears from the watchdog's sweep alone."""
+    if part == WEBHOOKS.key:
+        return config.sweep_ingress(loop)
+    return not (loop.get(part) or {}).get("route")

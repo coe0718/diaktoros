@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import shlex
 
-from .. import config, seat_model, wizard_steps
+from .. import config, seat_model, wizard_finish, wizard_steps
 from . import as_seen, start_declined, start_fix_paused, start_profile
 from .start_review import _yes
 from .try_output import _line
@@ -34,8 +34,8 @@ _PROFILE, = STEP.asks
 
 def unfinished(repo: str, part: str = "adjudicator") -> tuple[dict, bytes] | None:
     """``(the loop, its config file as read)`` when this host has exactly one loop for ``repo``
-    and it is one this step can add ``part`` to: it has a fixer and no adjudicator (or, for
-    ``"triage"``, no triage). ``None`` otherwise, also for a loop that does not load.
+    and it is one this step can add ``part`` to: it has a fixer and is without the part
+    (``wizard_finish.lacks``). ``None`` otherwise, also for a loop that does not load.
 
     The loop is parsed from the very bytes that are returned, which are the bytes ``set`` is
     later bound to: what the person is shown, the profiles the question refuses, and what the
@@ -53,7 +53,7 @@ def unfinished(repo: str, part: str = "adjudicator") -> tuple[dict, bytes] | Non
         return None
     if loop["id"] != mine[0] or loop["repo"].lower() != repo.lower():
         return None
-    if not config.has_fixer(loop) or (loop.get(part) or {}).get("route"):
+    if not config.has_fixer(loop) or not wizard_finish.lacks(loop, part):
         return None
     return loop, seen
 
@@ -181,6 +181,10 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
     if code:
         return code
     more = start_finish_triage.offer(args, repo, redact, interactive, settings, later)
+    if not more:
+        from . import start_finish_webhooks
+        hooks = start_finish_webhooks.offer(args, repo, redact, interactive, settings, later)
+        more = more if hooks is None else hooks
     if code is None and more is None and getattr(args, "dk_declined", False):
         # A part was declined and nothing turned on. What the run was for is not known: the
         # same command finishes a loop and shows a review. The review asks for a token, so it

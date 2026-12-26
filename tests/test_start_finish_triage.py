@@ -283,7 +283,7 @@ class Verb(Triage):
 class Part(unittest.TestCase):
     def test_its_answers_are_flags_of_start_and_what_it_hands_triage_are_flags_of_triage(self):
         verbs, part = commands_doc.verbs(commands_doc.parser()), wizard_finish.TRIAGE
-        self.assertEqual((part.verb, wizard_finish.PARTS), ("triage", (part,)))
+        self.assertEqual((part.verb, wizard_finish.PARTS[0]), ("triage", part))
         self.assertNotIn(part, wizard_steps.STEPS)
         known = {flag for action in verbs["start"]._actions for flag in action.option_strings}
         self.assertEqual([ask.flag for ask in part.asks if ask.flag not in known], [])

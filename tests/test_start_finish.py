@@ -45,8 +45,11 @@ class Finish(fix.Fix):
         there = self.here or any("--add-fixer" in verb for verb in self.setups)
         if part == "triage":
             return self.found if there and self.triage else None
+        if part == "webhooks":                          # tests/test_start_finish_webhooks.py
+            return self.found if there and self.webhooks else None
         return self.found if there and not self.adjudicated else None
 
+    webhooks = False                    # whether it is also offered the step's third part
     adjudicated = False                 # a test may say the loop has its adjudicator already
 
     def turned_on(self, profile="arbiter") -> tuple:

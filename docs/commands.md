@@ -235,6 +235,8 @@ install it; webhooks are to follow as a further part of step 4.
 | `--triage-profile` | `TRIAGE_PROFILE` |  | one the loop already uses will do, or another. A new name: Hermes is then asked to create it and choose its model |
 | `--triage-author` | `TRIAGE_AUTHOR` |  | commas between them. Anyone else's issues are ignored, before any model reads them |
 | `--triage-labels` | `TRIAGE_LABELS` |  | commas between them, as they are spelled on the repository, for example bug,feature,docs,question. It applies at most three to an issue |
+| `--webhook-host` | `WEBHOOK_HOST` |  | its origin, as in https://hooks.example.com. GitHub posts each event there, so it must be reachable from the internet |
+| `--hook-admin` | `HOOK_ADMIN` |  | one this loop already has a token for, and an admin of the repository (a fine-grained token: Webhooks, read and write). Left out: the account the loop reads with |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 

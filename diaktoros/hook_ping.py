@@ -86,3 +86,24 @@ def ping(loop: dict, hook_id: int, login: str | None, *, wait: float | None = No
                             "proven yet; look again with `hermes dk doctor --loop "
                             f"{loop['id']}` or `gh api repos/{loop['repo']}/hooks/{hook_id}/deliveries`")
         sleep(POLL)
+
+
+def answered(loop: dict, hook_id: int, login: str | None, *, wait: float | None = None,
+             sleep=time.sleep, clock=time.monotonic) -> bool:
+    """Whether the hook's newest ping was answered 2xx, looking for up to ``wait`` seconds.
+
+    It sends nothing: ``ping`` above reports a ping nobody saw arrive as "silent", a warning.
+    A caller that must know before it goes on (the wizard's webhooks part, #3378) asks here, and
+    unread deliveries, no ping, or a ping answered anything else are all a no."""
+    login, deadline = login or loop.get("read_token"), clock() + (PING_WAIT if wait is None else wait)
+    while True:
+        items, _ = _deliveries(loop, hook_id, login)
+        pings = [item for item in items or [] if item.get("event") == "ping"
+                 and isinstance(item.get("status_code"), int)]
+        if pings:
+            newest = max(pings, key=lambda item: str(item.get("delivered_at") or ""))
+            if 200 <= newest["status_code"] < 300:
+                return True
+        if clock() >= deadline:
+            return False
+        sleep(POLL)
