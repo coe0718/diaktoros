@@ -1,10 +1,10 @@
 """The plugin's own record of the routes it installed, and self-heal against it (issue #1).
 
-The gateway's ``webhook_subscriptions.json`` is shared with Hermes's CLI and dashboard, which
-rewrite it without the plugin's lock. A native write racing a plugin write can erase or rewrite
-this loop's routes — and a route whose secret changed is one GitHub's hook can no longer
-authenticate against. Until upstream makes every writer share one locked transaction, the
-plugin keeps a private copy of what it wrote and puts it back.
+The gateway's ``webhook_subscriptions.json`` is shared with Hermes's CLI and dashboard. Current
+Hermes and the plugin hold one lock for a write (``routes.CORE_LOCK``); an older Hermes or a hand
+edit holds none, and can erase or rewrite this loop's routes — and a route whose secret changed is
+one GitHub's hook can no longer authenticate against. So the plugin keeps a private copy of what it
+wrote and puts it back.
 
 * **Intent record** — ``<state_dir>/route-intent.json``, mode 0600, written atomically. Every
   plugin command that installs, rebinds or removes a route updates it as the last step of that
@@ -570,6 +570,10 @@ def _heal(loop: dict, label: str, adopt: bool) -> list[str]:
         restored, conflicts, refreshed = routes.heal_entries(
             current, {name: watched(role_of[name]) for name in expected}, owned,
             profiles=configured_profiles(loop))
+    except routes.RegistryBusyError as exc:
+        return lines + [f"⏳ Diaktoros {label} — routes differ from the intent record, but {exc}: NOT "
+                        "restored this sweep. The next sweep tries again; if this repeats, a Hermes "
+                        "or `hermes dk` process is stuck holding it."]
     except (OSError, ValueError) as exc:
         return lines + [f"⚠️ Diaktoros {label} — route registry changed by another writer and "
                         f"could NOT be restored (fail closed): {exc}"]
@@ -616,7 +620,7 @@ def _heal_report(loop: dict, label: str, upgraded: set, restored: dict, conflict
 def _conflict_outcome(reason: str, upgraded: bool) -> str:
     """A conflict's ``reason`` with what this sweep did to that route (#2761). ``upgraded``: its
     record's prompt was upgraded before the conflict was found (``_upgrade_prompts`` reads the
-    registry before ``routes.heal_entries`` does, and a native writer takes no lock), so
+    registry before ``routes.heal_entries`` does, and the registry lock is not held between the two), so
     "nothing was touched" would be false; the route, its profile and its seat were not changed."""
     done = ("only the intent record's gate prompt was upgraded to this version's text, earlier "
             "in this sweep")

@@ -1,19 +1,22 @@
 """Issue #1: the plugin's intent record, self-heal, and optimistic registry writes.
 
-Hermes's CLI/dashboard rewrite the shared webhook registry without the plugin's lock. These
-tests play that native writer: plain ``write_text`` calls that ignore the lock entirely.
+A hand edit or an older Hermes rewrites the shared webhook registry with no lock. Most tests here
+play that native writer: plain ``write_text`` calls that ignore the lock entirely.
 """
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import fcntl
 import io
 import json
 import os
 import pathlib
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -59,7 +62,7 @@ class Fixture(unittest.TestCase):
         return json.loads(self.subs.read_text())
 
     def native(self, mutate):
-        """A Hermes CLI/dashboard write: read, edit, rewrite — no plugin lock taken."""
+        """A hand edit or an older Hermes's write: read, edit, rewrite — no lock taken."""
         data = json.loads(self.subs.read_text())
         mutate(data)
         self.subs.write_text(json.dumps(data))
@@ -307,7 +310,88 @@ class OptimisticWriteTest(Fixture):
         self.assertEqual(n[0], routes.CONFLICT_RETRIES)
         self.assertIn("widgets-review", self.live())
         self.assertEqual([p.name for p in self.subs.parent.iterdir() if p.name.startswith(".")],
-                         [])
+                         [routes.CORE_LOCK])     # no temp file left behind
+
+    def test_a_plugin_write_waits_for_hermes_own_registry_lock(self):
+        """Hermes reads the registry, a plugin route is added, Hermes writes what it read: without
+        its lock the plugin's route is gone. The child plays Hermes's writer (its lock file, its
+        ``flock``); the plugin's write must land after it, on top of its edit."""
+        child = subprocess.Popen([sys.executable, "-c", """
+import fcntl, json, pathlib, sys
+subs = pathlib.Path(sys.argv[1])
+with open(subs.with_name(".webhook_subscriptions.lock"), "a+b") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    data = json.loads(subs.read_text())
+    print("read", flush=True)
+    sys.stdin.readline()
+    data["hermes-new"] = {"secret": "h"}
+    subs.write_text(json.dumps(data))
+""", str(self.subs)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait, 10)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "read")
+        writer = threading.Thread(target=self.install, kwargs={"record": False})
+        writer.start()
+        writer.join(0.5)
+        waited = writer.is_alive()
+        child.communicate("go\n", timeout=10)
+        writer.join(10)
+        self.assertFalse(writer.is_alive())
+        self.assertTrue(waited, "the plugin wrote while Hermes held its registry lock")
+        self.assertEqual(set(self.live()),
+                         {"other-plugin", "hermes-new", "widgets-review", "widgets-fix"})
+
+    def test_hermes_lock_is_taken_only_for_the_registry_hermes_writes(self):
+        """Review of #3482, F1-F3: ``DIAKTOROS_SUBS`` can name a registry whose own lock is Hermes's
+        lock file, or that lock file itself. Hermes writes neither, so its lock is not taken, and
+        install and uninstall work. A child does the work: a lock taken twice is a timeout here."""
+        for name in (".webhook_subscriptions", routes.CORE_LOCK, "other.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                subs = pathlib.Path(folder) / name
+                child = subprocess.run([sys.executable, "-c", """
+import json, sys
+from diaktoros import routes
+from diaktoros.cli import lifecycle
+loop = json.loads(sys.argv[1])
+names = [n for n in lifecycle.cli_common._routes_of(loop).values() if n]
+for n in names:
+    routes.new_route(n, profile="default", prompt="p", events=["push"], script="s", deliver="log")
+made = sorted(routes.all_routes())
+assert made == sorted(names) and lifecycle._uninstall_preflight(loop) == []
+assert lifecycle._uninstall_routes(loop, True, [], []) is None
+print(json.dumps([len(made), routes.all_routes()]))
+""", json.dumps(self.loop)], cwd=ROOT, env={**os.environ, "DIAKTOROS_SUBS": str(subs)},
+                                       capture_output=True, text=True, timeout=30)
+                self.assertEqual(child.returncode, 0, child.stderr)
+                self.assertEqual(json.loads(child.stdout.splitlines()[-1]), [2, {}])
+                self.assertEqual({p.name for p in subs.parent.iterdir()}, {name, name + ".lock"})
+
+    def test_a_heal_gives_up_on_a_held_lock_and_the_next_one_restores(self):
+        """Review of #3482, F4: the watchdog heals before its stall scan, so a writer stuck with
+        either lock must cost the sweep a bounded wait and a line, not the sweep."""
+        for held in (routes.CORE_LOCK, self.subs.name + ".lock"):
+            with self.subTest(held=held):
+                self.install()
+                self.native(lambda data: data.pop("widgets-review"))
+                lock = os.open(self.subs.with_name(held), os.O_CREAT | os.O_RDWR, 0o600)
+                self.addCleanup(os.close, lock)
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                found: list = []
+                with mock.patch.object(routes, "HEAL_WAIT_SECONDS", 0.2):
+                    sweep = threading.Thread(target=lambda out: out.extend(route_intent.heal(self.loop)),
+                                             args=(found,), daemon=True)
+                    sweep.start()
+                    sweep.join(10)
+                    gave_up = not sweep.is_alive()
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    sweep.join(10)
+                self.assertTrue(gave_up, "the heal waited for the lock")
+                self.assertEqual(len(found), 1, found)
+                self.assertRegex(found[0], f"another program holds .*{held}: NOT restored this sweep")
+                self.assertNotIn("widgets-review", self.live())
+                self.assertIn("restored 1 route", "\n".join(route_intent.heal(self.loop)))
+                self.assertIn("widgets-review", self.live())
 
     def test_heal_racing_a_native_write_keeps_both(self):
         before = self.install()
