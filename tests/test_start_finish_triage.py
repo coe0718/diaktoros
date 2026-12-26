@@ -375,6 +375,33 @@ class Loop(tgs.Base):
         self.file.write_text(json.dumps({**saved, "triage": {**saved["triage"], "route": ""}}))
         self.assertEqual(start_finish_triage._in_place("widgets", self.shown, self.want)[0], "none")
 
+    def test_the_desktop_page_says_of_this_loop_what_the_terminal_would(self):
+        # #3378 part 4, on a real loop file: no mock between the page and the terminal's answers.
+        from diaktoros import desktop_setup
+
+        def page():
+            view = desktop_setup.setup_view()
+            loop = next(found for found in view["loops"] if found["id"] == "widgets")
+            state = next(step["state"] for step in view["steps"] if step["key"] == "finish")
+            return view["next"], state, loop["finish_lacks"], loop["finish_way"], loop["finish_command"]
+        start = "hermes dk start --repo=acme/widgets"
+        self.assertEqual(page(), ("finish", "next", ["adjudicator", "triage"], "start", start))
+        loop = config.load_id("widgets")
+        start_declined.said_no(loop, "adjudicator")
+        self.addCleanup(start_declined.gone, "widgets")
+        self.assertEqual(page(), ("finish", "next", ["adjudicator", "triage"], "start", start))
+        start_declined.said_no(loop, "triage")
+        self.assertEqual(page(), ("", "declined", ["adjudicator", "triage"], "declined", ""))
+        start_declined.asked(loop, "triage")
+        rc, out = self.turn_on()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(page(), ("", "declined", ["adjudicator"], "declined", ""))
+        start_declined.asked(loop, "adjudicator")
+        self.assertEqual(page(), ("finish", "next", ["adjudicator"], "start", start))
+        rc, out = self.run_cli(["set", "--loop", "widgets", "--adjudicator-profile", "arbiter"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(page(), ("", "done", [], "", ""))
+
     def test_a_swept_loop_is_not_told_to_make_a_hook(self):
         from diaktoros.cli import triage_command
         loop = json.loads(self.shown)

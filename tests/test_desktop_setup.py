@@ -15,8 +15,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from diaktoros import config, desktop_api, desktop_setup, wizard_steps  # noqa: E402
-from diaktoros.cli import (start_command, start_fix_later, start_profile, start_resume,  # noqa: E402
+from diaktoros import config, desktop_api, desktop_setup, wizard_finish, wizard_steps  # noqa: E402
+from diaktoros.cli import (start_command, start_declined, start_finish, start_fix_later,  # noqa: E402
+                           start_profile, start_resume,
                            try_command, try_runtimes)
 
 SECRETS = [ask.key for step in wizard_steps.STEPS for ask in step.asks if ask.secret]
@@ -151,9 +152,17 @@ class Where(unittest.TestCase):
     FIXES = {"id": "g", "repo": "acme/gadgets", "fixers": ["fixer-bot"],
              "seats": {"reviewer": {}, "fixer": {}}, "ingress": "sweep"}
 
-    def view(self, loops=(), kept=None, offered=("acme/widgets",)) -> dict:
-        """``offered``: the repositories whose loop the terminal would offer its fixer."""
+    def view(self, loops=(), kept=None, offered=("acme/widgets",), finishable=(), no=()) -> dict:
+        """``offered``: the repositories whose loop the terminal would offer its fixer.
+        ``finishable``: the (repository, part) pairs it would offer a part of the finish step
+        for, as the one loop of that repository. ``no``: the (loop id, part) pairs told no."""
+        def unfinished(repo, part="adjudicator"):
+            mine = [loop for loop in loops if loop["repo"] == repo]
+            return (mine[0], b"") if (repo, part) in finishable and len(mine) == 1 else None
         with mock.patch.object(config, "readable_loops", return_value=(list(loops), [])), \
+                mock.patch.object(start_finish, "unfinished", side_effect=unfinished), \
+                mock.patch.object(start_declined, "has",
+                                  side_effect=lambda loop, part: (loop["id"], part) in no), \
                 mock.patch.object(start_resume, "peek", return_value=kept), \
                 mock.patch.object(config, "sweep_ingress",
                                   side_effect=lambda loop: loop["ingress"] == "sweep"), \
@@ -166,19 +175,24 @@ class Where(unittest.TestCase):
 
     def test_the_steps_are_the_terminals_and_the_next_follows_the_loops_here(self):
         none = self.view()
-        self.assertEqual([{k: v for k, v in step.items() if k != "state"}
-                          for step in none["steps"]], wizard_steps.describe())
+        told = [{k: v for k, v in step.items() if k != "state"} for step in none["steps"]]
+        finish = next(step for step in told if step["key"] == "finish")
+        self.assertEqual(finish["needs"], wizard_steps.FINISH.needs + "; for label new issues: "
+                         + wizard_finish.TRIAGE.needs)          # both parts, in one step
+        self.assertEqual([dict(step, needs=wizard_steps.step(step["key"]).needs) for step in told],
+                         wizard_steps.describe())
         self.assertEqual(none["profiles"], {})
         self.assertEqual((none["next"], none["loops"], none["kept"], self.states(none)),
                          ("try", [], {}, {"preflight": "check", "try": "next", "review": "later",
-                                          "fix": "later", "loop": "other"}))
+                                          "fix": "later", "finish": "later", "loop": "other"}))
         one = self.view([self.REVIEWS])
         self.assertEqual((one["next"], self.states(one)), ("fix", {
             "preflight": "check", "try": "done", "review": "done", "fix": "next",
-            "loop": "other"}), "#3284: a rung behind the next one is done, not later")
+            "finish": "later", "loop": "other"}), "#3284: a rung behind the next one is done, not later")
         self.assertEqual(one["loops"], [{"id": "w", "repo": "acme/widgets", "fixer": False,
                                          "fixer_way": "start",
-                                         "fixer_command": "hermes dk start --repo=acme/widgets"}])
+                                         "fixer_command": "hermes dk start --repo=acme/widgets",
+                                         "finish_lacks": [], "finish_way": "", "finish_command": ""}])
         both = self.view([self.FIXES])
         self.assertEqual((both["next"], self.states(both)["try"], self.states(both)["fix"],
                           both["loops"][0]["fixer"], both["loops"][0]["fixer_command"]),
@@ -202,6 +216,44 @@ class Where(unittest.TestCase):
                          ("", "blocked", "sweep", "hermes dk set --loop=w --ingress=sweep"))
         for loop in two["loops"] + hooked["loops"]:          # each is a command the CLI has
             self.assertEqual(shlex.split(loop["fixer_command"])[:2], ["hermes", "dk"])
+
+    def finish(self, loops, **how) -> tuple:
+        view = self.view(loops, **how)
+        return (view["next"], self.states(view)["finish"],
+                [(loop["finish_lacks"], loop["finish_way"], loop["finish_command"])
+                 for loop in view["loops"]])
+
+    def test_the_finish_rung_follows_what_the_terminal_would_offer_each_loop(self):
+        # #3378 part 4. A loop with a fixer lacks both parts; what is said of it is the
+        # terminal's answer (start_finish.unfinished, start_declined.has), not a rule here.
+        both, start = ["adjudicator", "triage"], "hermes dk start --repo=acme/gadgets"
+        pairs = (("acme/gadgets", "adjudicator"), ("acme/gadgets", "triage"))
+        self.assertEqual(self.finish([self.FIXES], finishable=pairs),
+                         ("finish", "next", [(both, "start", start)]))
+        self.assertEqual(self.finish([self.FIXES], finishable=pairs[1:]),       # one part offered
+                         ("finish", "next", [(both, "start", start)]))
+        # An earlier rung is next for another loop: one "next" only, and this loop keeps its line.
+        self.assertEqual(self.finish([self.FIXES, self.REVIEWS], finishable=pairs),
+                         ("fix", "later", [(both, "start", start), ([], "", "")]))
+        # Told no to every part it lacks: nothing is offered, and the badge says why.
+        no = (("g", "adjudicator"), ("g", "triage"))
+        self.assertEqual(self.finish([self.FIXES], finishable=pairs, no=no),
+                         ("", "declined", [(both, "declined", "")]))
+        self.assertEqual(self.finish([self.FIXES], finishable=pairs, no=no[:1]),    # one no
+                         ("finish", "next", [(both, "start", start)]))
+        # Not reachable from `hermes dk start`: two loops of one repository.
+        twin = dict(self.FIXES, id="g2")
+        self.assertEqual(self.finish([self.FIXES, twin], finishable=pairs),
+                         ("", "blocked", [(both, "hand", ""), (both, "hand", "")]))
+        whole = dict(self.FIXES, adjudicator={"route": "g-breach"}, triage={"route": "g-triage"})
+        self.assertEqual(self.finish([whole]), ("", "done", [([], "", "")]))
+        half = dict(self.FIXES, adjudicator={"route": "g-breach"})
+        self.assertEqual(self.finish([half], finishable=pairs[1:]),
+                         ("finish", "next", [(["triage"], "start", start)]))
+        self.assertEqual(self.finish([self.REVIEWS]), ("fix", "later", [([], "", "")]))
+        odd = dict(self.FIXES, repo="acme/it's $(odd)")
+        command = self.finish([odd], finishable=(("acme/it's $(odd)", "triage"),))[2][0][2]
+        self.assertEqual(shlex.split(command), ["hermes", "dk", "start", "--repo=acme/it's $(odd)"])
 
     def test_the_terminal_is_asked_with_its_own_rule(self):
         with mock.patch.object(config, "readable_loops", return_value=([self.REVIEWS], [])), \

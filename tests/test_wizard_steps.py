@@ -19,13 +19,14 @@ from diaktoros.cli import try_command  # noqa: E402
 class Steps(unittest.TestCase):
     def test_the_ladder_is_the_host_check_then_one_review_then_the_loop(self):
         self.assertEqual([s.key for s in wizard_steps.STEPS],
-                         ["preflight", "try", "review", "fix", "loop"])
+                         ["preflight", "try", "review", "fix", "finish", "loop"])
         self.assertEqual([s.verb for s in wizard_steps.STEPS],
-                         ["", "try", "setup", "setup", "setup"])
+                         ["", "try", "setup", "setup", "set", "setup"])
+        self.assertEqual((wizard_steps.after("fix").key, wizard_steps.after("finish").key),
+                         ("finish", "loop"))
         self.assertEqual(wizard_steps.after("preflight").key, "try")
         self.assertEqual(wizard_steps.after("try").key, "review")
         self.assertEqual(wizard_steps.after("review").key, "fix")
-        self.assertEqual(wizard_steps.after("fix").key, "loop")
         self.assertIsNone(wizard_steps.after("loop"))
 
     def test_the_host_check_asks_nothing_and_a_review_asks_three_things(self):
@@ -148,13 +149,13 @@ class Steps(unittest.TestCase):
 
 
 class Finish(unittest.TestCase):
-    """The rung after "fix" (#3378). It is not in ``STEPS`` until the desktop page has it too."""
+    """The rung after "fix" (#3378), in ``STEPS`` now that the desktop page has it too."""
 
     def test_its_answers_are_flags_of_start_and_of_the_verb_that_does_it(self):
         verbs = commands_doc.verbs(commands_doc.parser())
         finish = wizard_steps.FINISH
         self.assertEqual((finish.key, finish.verb), ("finish", "set"))
-        self.assertNotIn(finish, wizard_steps.STEPS)
+        self.assertIs(wizard_steps.step("finish"), finish)
         for verb in ("start", "set"):
             known = {flag for action in verbs[verb]._actions for flag in action.option_strings}
             for ask in finish.asks:
@@ -171,7 +172,7 @@ class Finish(unittest.TestCase):
         self.assertEqual(wizard_steps.problem(wizard_steps.FINISH.asks[0], "arbiter"), "")
         self.assertTrue(wizard_steps.problem(wizard_steps.FINISH.asks[0], "Bad Name"))
         keys = [ask.key for step in wizard_steps.STEPS for ask in step.asks]
-        self.assertNotIn(wizard_steps.FINISH.asks[0].key, keys)
+        self.assertEqual(keys.count(wizard_steps.FINISH.asks[0].key), 1)     # a flag of start once
 
 
 if __name__ == "__main__":
