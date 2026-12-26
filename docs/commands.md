@@ -207,7 +207,9 @@ It goes one step at a time, asks only what the step in front of it needs, and of
 
    On a later run each part is offered again: once `hermes dk start` knows the repository, and
    finds no loop there that only reviews, it looks for one that has a fixer and lacks the part,
-   shows it and asks. Yes goes straight to that part; no goes on with step 1.
+   shows it and asks. Yes goes straight to that part. After a no it asks whether to go on to
+   one review (step 1), since that asks for a GitHub token; a no there ends the run with
+   nothing changed. A run that named a pull request (`--pr`) is not asked: it goes on.
 
    A no to a part is remembered for that loop, and the part is not offered to it again. To be
    asked again, give the part's flag (`--adjudicator-profile`, or any `--triage-` flag). The no

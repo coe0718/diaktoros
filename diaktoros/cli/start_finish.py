@@ -173,13 +173,23 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
     """The step's parts in turn, each its own question: the adjudicator, then triage
     (``start_finish_triage``), which is offered whatever the first answer was. A part that did
     not end well ends the step with its status. ``None`` when no part had a loop to offer
-    itself for, or (``later``) every offer was declined: the caller goes on as it would have."""
+    itself for, or (``later``) every offer was declined and the person then said yes to one
+    review (or named a pull request): the caller goes on as it would have. 0 when they said no
+    to that too."""
     from . import start_finish_triage
     code = _adjudicator(args, repo, redact, interactive, settings, later)
     if code:
         return code
     more = start_finish_triage.offer(args, repo, redact, interactive, settings, later)
     if code is None and more is None and getattr(args, "dk_declined", False):
+        # A part was declined and nothing turned on. What the run was for is not known: the
+        # same command finishes a loop and shows a review. The review asks for a token, so it
+        # is asked about first (#3475), unless the run named a pull request, which is asking.
+        if not getattr(args, "pr", "") and not _yes(
+                "See one review of a pull request now? It asks for a GitHub token."):
+            print(f"   Stopping here; nothing was changed. For one review: `hermes dk start "
+                  f"--repo={shlex.quote(repo)} --pr=NUMBER`.")
+            return 0
         print("   Going on with one review, which changes nothing here.")
     return code if more is None else more
 
