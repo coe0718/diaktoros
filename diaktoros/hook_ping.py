@@ -88,18 +88,29 @@ def ping(loop: dict, hook_id: int, login: str | None, *, wait: float | None = No
         sleep(POLL)
 
 
-def answered(loop: dict, hook_id: int, login: str | None, *, wait: float | None = None,
-             sleep=time.sleep, clock=time.monotonic) -> bool:
-    """Whether the hook's newest ping was answered 2xx, looking for up to ``wait`` seconds.
+
+def known(loop: dict, hook_id: int, login: str | None) -> set | None:
+    """The IDs of the deliveries the hook has now; ``None`` when they cannot be read."""
+    items, _ = _deliveries(loop, hook_id, login or loop.get("read_token"))
+    return None if items is None else {item.get("id") for item in items}
+
+
+def answered(loop: dict, hook_id: int, login: str | None, before: set, *,
+             wait: float | None = None, sleep=time.sleep, clock=time.monotonic) -> bool:
+    """Whether a ping delivered since ``before`` (``known``, taken earlier) was answered 2xx by
+    the newest of them, looking for up to ``wait`` seconds.
 
     It sends nothing: ``ping`` above reports a ping nobody saw arrive as "silent", a warning.
-    A caller that must know before it goes on (the wizard's webhooks part, #3378) asks here, and
-    unread deliveries, no ping, or a ping answered anything else are all a no."""
+    A caller that must know before it goes on (the wizard's webhooks part, #3378) takes
+    ``known`` before the hook is pinged and asks here after. A delivery that was already there
+    is no proof, however it was answered; unread deliveries, no new ping, or a new ping
+    answered anything else are all a no. A ping cannot be told from another ping, so one GitHub
+    sent of its own accord in between counts: it is this hook, its address and its secret."""
     login, deadline = login or loop.get("read_token"), clock() + (PING_WAIT if wait is None else wait)
     while True:
         items, _ = _deliveries(loop, hook_id, login)
         pings = [item for item in items or [] if item.get("event") == "ping"
-                 and isinstance(item.get("status_code"), int)]
+                 and item.get("id") not in before and isinstance(item.get("status_code"), int)]
         if pings:
             newest = max(pings, key=lambda item: str(item.get("delivered_at") or ""))
             if 200 <= newest["status_code"] < 300:

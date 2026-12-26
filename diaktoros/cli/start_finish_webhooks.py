@@ -12,14 +12,17 @@ It adds no way of its own to do any of it. In order:
     ``apply --hooks``, which creates the loop's webhooks, paused.
     ``arm``, which makes them live and has GitHub ping each one.
     Then each ping is read back, and one that was not answered by the gateway is a failure
-    (``hook_ping.answered``): ``arm`` alone takes a ping nobody saw arrive as a warning.
+    (``hook_ping.answered``): ``arm`` alone takes a ping nobody saw arrive as a warning. Only
+    a delivery that was not there just before ``arm`` counts.
 
-Any of those failing, or Ctrl-C, undoes what was done: the webhooks this part created are
-deleted (never one that was there before: with such a hook on the repository the part does
-not start), the loop is set back onto the sweep with its old address, again bound to the loop
-as this part left it, and ``apply`` puts its routes back. What could not be undone is said,
-with the command for it. Between the move and arming, a minute or less, nothing announces a
-pull request; the watchdog's sweep of a loop on webhooks finds what was missed.
+Any of those failing, or Ctrl-C at any point from the ``set`` on, undoes what was done
+(``start_finish_webhooks_undo``): the webhooks this part created are deleted, by the IDs GitHub
+gave when it made them and no other; the loop is set back onto the sweep as it was, bound to
+the loop as this part left it; ``apply`` puts its routes back. With a webhook for one of the
+loop's routes already on the repository the part does not start, and it looks again just
+before creating. What could not be undone is said, with the command for it. Between the move
+and arming, a minute or less, nothing announces a pull request; the watchdog's sweep of a loop
+on webhooks finds what was missed.
 
 Webhooks are managed as an account the loop already has a token for, its reader unless
 ``--hook-admin`` names another; this part never sees a token, and asking for an admin's here
@@ -34,7 +37,9 @@ import shlex
 from .. import config, gh, hook_ping
 from .. import routes, wizard_finish, wizard_steps
 from ..doctor import hook_checks
-from . import as_seen, start_declined, start_finish, start_fix_paused
+from . import as_seen, hooks_made, start_declined
+from . import start_finish, start_fix_paused
+from . import start_finish_webhooks_undo as undo
 from . import common as cli_common
 from .start_finish_triage import _answer
 from .start_review import _yes
@@ -63,46 +68,40 @@ def _ours(loop: dict, hooks: list) -> list:
             if routes.route_name_of(str((hook.get("config") or {}).get("url") or "")) in names]
 
 
-def _ready(loop: dict, moved: dict, admin: str) -> tuple[set | None, str]:
-    """``(the IDs of every hook the repository has now, "")`` when the part may start, else
-    ``(None, why not)``. ``moved``: the loop as it would be on webhooks."""
+def _taken(moved: dict, admin: str) -> tuple[list | None, str]:
+    """The IDs of the repository's hooks that post to one of the loop's route names, at any
+    address; ``(None, error)`` when the hooks cannot be read."""
+    hooks, error = gh.hooks_read(moved, admin)
+    return (None, error) if error else ([hook.get("id") for hook in _ours(moved, hooks)], "")
+
+
+def _ready(loop: dict, moved: dict, admin: str) -> str:
+    """"" when the part may start, else why not. ``moved``: the loop as it would be on
+    webhooks."""
     lid = loop["id"]
     wrong = cli_common.admin_unmapped(loop, admin)
     if wrong:
-        return None, wrong
-    hooks, error = gh.hooks_read(loop, admin)
-    if error:
-        return None, (
-            f"{admin} cannot read the webhooks of {loop['repo']} ({error}). Managing them takes "
-            "an admin of the repository whose token allows it (a fine-grained token: Webhooks, "
-            f"read and write). Give {admin}'s token that, or map an admin's token and name the "
-            f"account: `hermes dk set --loop {lid} --token LOGIN=/abs/path/to/its/token`, then "
-            f"`hermes dk start --webhook-host {moved['host']} --hook-admin LOGIN`")
-    mine = _ours(moved, hooks)
-    if mine:
-        return None, (
-            f"{loop['repo']} already has webhooks for this loop's routes "
-            f"({', '.join(str(hook.get('id')) for hook in mine)}). This part creates the "
-            "webhooks it then answers for, and would delete them to undo itself, so it does "
-            f"not start over ones that are there. By hand: `{_by_hand(lid, moved['host'])}`, "
-            f"then `hermes dk apply --loop {lid} --hooks` and `hermes dk arm --loop {lid}`")
-    return {hook.get("id") for hook in hooks}, ""
+        return wrong
+    taken, error = _taken(moved, admin)
+    if taken is None:
+        return (f"{admin} cannot read the webhooks of {loop['repo']} ({error}). Managing them "
+                "takes an admin of the repository whose token allows it (a fine-grained token: "
+                f"Webhooks, read and write). Give {admin}'s token that, or map an admin's token "
+                f"and name the account: `hermes dk set --loop {lid} --token "
+                f"LOGIN=/abs/path/to/its/token`, then `hermes dk start --webhook-host "
+                f"{moved['host']} --hook-admin LOGIN`")
+    if taken:
+        return (f"{loop['repo']} already has webhooks for this loop's routes "
+                f"({', '.join(map(str, taken))}). This part creates the webhooks it then "
+                "answers for, and would delete them to undo itself, so it does not start over "
+                f"ones that are there. By hand: `{_by_hand(lid, moved['host'])}`, then `hermes "
+                f"dk apply --loop {lid} --hooks` and `hermes dk arm --loop {lid}`")
+    return ""
 
 
-def _state(lid: str, before: bytes, host: str) -> str:
-    """Where the loop is against the one this part showed: ``"moved"`` (that loop, on webhooks
-    at ``host``, nothing else different), ``"as it was"``, ``"other"`` or ``"unknown"``."""
-    try:
-        was, now = json.loads(before), json.loads(as_seen.read(lid))
-    except (ValueError, TypeError, OSError, config.ConfigError):
-        return "unknown"
-    if now == was:
-        return "as it was"
-    return "moved" if now == {**was, "host": host, "ingress": "repo-hooks"} else "other"
-
-
-def _proven(lid: str, admin: str) -> str:
-    """"" when every webhook the loop needs is there and its ping was answered; else what is
+def _proven(lid: str, admin: str, before: dict) -> str:
+    """"" when the loop's webhooks are the ones this part created and each was pinged and
+    answered since ``before`` (per hook, the deliveries it had before ``arm``); else what is
     not."""
     try:
         loop = config.load_id(lid)
@@ -111,44 +110,14 @@ def _proven(lid: str, admin: str) -> str:
     hooks, error = cli_common._loop_hooks(loop, admin)
     if hooks is None:
         return f"the repository's webhooks cannot be read ({error})"
-    if len(hooks) < len(config.hook_roles(loop)):
-        return (f"the loop needs {len(config.hook_roles(loop))} webhooks and the repository "
-                f"has {len(hooks)} of them")
-    silent = [str(hook["id"]) for hook in hooks if not hook_ping.answered(loop, hook["id"], admin)]
+    if {hook["id"] for hook in hooks} != set(before):
+        return ("the loop's webhooks on the repository are not the ones this part created "
+                f"({', '.join(str(hook['id']) for hook in hooks) or 'none'}, not "
+                f"{', '.join(map(str, before))})")
+    silent = [str(number) for number in before
+              if not hook_ping.answered(loop, number, admin, before[number])]
     return (f"GitHub's ping of webhook {', '.join(silent)} was not answered by the gateway at "
             f"{loop.get('host')}") if silent else ""
-
-
-def _undo(lid: str, seen: bytes, host: str, kept: set, admin: str, verb) -> list[str]:
-    """Put back what this part did; what could not be, each with its command. The loop is set
-    back only while it is the one this part moved, and bound to that (``--if-config``)."""
-    left, was = [], json.loads(seen)
-    moved = {**was, "host": host, "ingress": "repo-hooks"}
-    hooks, error = gh.hooks_read(moved, admin)
-    if error:
-        left.append(f"the repository's webhooks could not be read ({error}), so none was "
-                    f"deleted: see `gh api repos/{was['repo']}/hooks`")
-    for hook in _ours(moved, hooks or []):
-        if hook.get("id") in kept:
-            continue
-        _, error = gh.fetch(moved, f"/repos/{was['repo']}/hooks/{hook['id']}", method="DELETE",
-                            login=admin)
-        if error:
-            left.append(f"webhook {hook['id']} was not deleted ({error}): `gh api -X DELETE "
-                        f"repos/{was['repo']}/hooks/{hook['id']}`")
-    now, old = as_seen.read(lid), [f"--host={was['host']}"] * bool(was.get("host"))
-    by_hand = (f"`hermes dk set --loop {lid} "
-               + (f"--host {shlex.quote(was['host'])} " if was.get("host") else "")
-               + "--ingress sweep`")
-    if _state(lid, seen, host) != "moved":
-        left.append("the loop is no longer as this part left it, so it was not set back onto "
-                    f"the sweep. Look first (`hermes dk status --loop {lid}`), then: {by_hand}")
-    elif verb("set", f"--loop={lid}", *old, "--ingress=sweep",
-              f"{as_seen.FLAG}={as_seen.digest(now)}"):
-        left.append(f"the loop was not set back onto the sweep: {by_hand}")
-    elif verb("apply", f"--loop={lid}"):
-        left.append(f"its routes were not put back: `hermes dk apply --loop {lid}`")
-    return left
 
 
 def _failed(lid: str, name: str, what: str, left: list[str]) -> int:
@@ -164,37 +133,68 @@ def _failed(lid: str, name: str, what: str, left: list[str]) -> int:
     return 1
 
 
-def _move(args, loop: dict, seen: bytes, host: str, admin: str, kept: set, name: str) -> int:
+def _steps(lid: str, moved: dict, admin: str, verb, made: list) -> str:
+    """After the move: create the webhooks, arm them, prove them. "" or what failed. ``made``
+    is filled with the ID of each webhook created, as it is created."""
+    flag = [] if admin == moved.get("read_token") else [f"--admin-token={admin}"]
+    taken, error = _taken(moved, admin)     # again: the person may have taken a while to say yes
+    if taken is None or taken:
+        return (f"the repository's webhooks could not be read ({error})" if taken is None else
+                "a webhook for one of the loop's routes appeared on the repository meanwhile "
+                f"({', '.join(map(str, taken))}), and this part does not start over one")
+    with hooks_made.recording() as ids:
+        try:
+            code = verb("apply", f"--loop={lid}", "--hooks", *flag)
+        finally:
+            made.extend(ids)
+    if code or len(made) != len(config.hook_roles(moved)):
+        return ("`apply --hooks` could not create them" if code else
+                "`apply --hooks` did not create every webhook itself: one for the loop's routes "
+                "appeared on the repository meanwhile")
+    before = {number: hook_ping.known(moved, number, admin) for number in made}
+    if None in before.values():
+        return ("the new webhooks' deliveries could not be read, so a ping could not be told "
+                "from an older one")
+    if verb("arm", f"--loop={lid}", *flag):
+        return "`arm` could not make them live, or the gateway refused GitHub's ping"
+    return _proven(lid, admin, before)
+
+
+def _move(args, loop: dict, seen: bytes, host: str, admin: str, name: str) -> int:
     from . import setup_command
-    lid, verb = loop["id"], setup_command._verb
-    flag = [] if admin == loop.get("read_token") else [f"--admin-token={admin}"]
+    lid, verb, made, old = loop["id"], setup_command._verb, [], json.loads(seen).get("host")
+    look = ("The loop is not the one this part showed you, so nothing more was done here. Look "
+            f"before running anything again: `hermes dk status --loop {lid}`.")
+
+    def undone(what: str) -> int:
+        return _failed(lid, name, what, undo.undo(lid, seen, host, made, admin, verb))
     args.dk_loop = lid                    # from here an interrupt has a changed loop to speak of
-    code = verb("set", f"--loop={lid}", f"--host={host}", "--ingress=repo-hooks",
-                f"{as_seen.FLAG}={as_seen.digest(seen)}")
-    at = _state(lid, seen, host)
-    if at != "moved":
-        print(f"\nWebhooks were not set up: `set` {'did not finish' if code else 'finished'} "
-              f"(exit {code}), and what it said is above. "
-              + ("The loop is as it was; nothing was changed." if at == "as it was" else
-                 "The loop is not the one this part showed you, so nothing more was done here. "
-                 f"Look before running anything again: `hermes dk status --loop {lid}`."))
-        return code or 1
-    was = json.loads(seen)
     try:
+        code = verb("set", f"--loop={lid}", f"--host={host}", "--ingress=repo-hooks",
+                    f"{as_seen.FLAG}={as_seen.digest(seen)}")
+        at = undo.state(lid, seen, host)
+        if at != "moved":
+            print(f"\nWebhooks were not set up: `set` {'did not finish' if code else 'finished'} "
+                  f"(exit {code}), and what it said is above. "
+                  + ("The loop is as it was; nothing was changed." if at == "as it was" else look))
+            return code or 1
         what = (f"`set` did not finish (exit {code})" if code else
-                "`apply --hooks` could not create them" if verb("apply", f"--loop={lid}", "--hooks", *flag) else
-                "`arm` could not make them live, or the gateway refused GitHub's ping"
-                if verb("arm", f"--loop={lid}", *flag) else _proven(lid, admin))
+                _steps(lid, {**loop, "host": host, "ingress": "repo-hooks"}, admin, verb, made))
     except KeyboardInterrupt:
-        print("\nInterrupted: undoing the move to webhooks.")
-        _failed(lid, name, "it was interrupted", _undo(lid, seen, host, kept, admin, verb))
+        # Wherever it lands, `set` included: what the loop is now decides what is put back.
+        at = undo.state(lid, seen, host)
+        print("\nInterrupted.")
+        if at == "moved" or made:
+            undone("it was interrupted")
+        elif at != "as it was":
+            print(look)
         raise
     if what:
-        return _failed(lid, name, what, _undo(lid, seen, host, kept, admin, verb))
+        return undone(what)
     print(f"\nWebhooks are in place: GitHub tells the loop on {name} of a pull request when it "
           f"happens, at {host}, and each webhook's ping was answered. The watchdog's sweep "
           f"still catches what a webhook misses. To go back: `hermes dk set --loop {lid} "
-          + (f"--host {shlex.quote(was['host'])} " if was.get("host") else "")
+          + (f"--host {shlex.quote(old)} " if old else "")
           + "--ingress sweep`, then delete the webhooks on the repository's settings page.")
     return 0
 
@@ -233,8 +233,8 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
             print(f"   {_ADMIN.flag}: {wizard_steps.problem(_ADMIN, admin)}.")
         return 2
     host = config.webhook_host(host, required=True)
-    kept, wrong = _ready(loop, {**loop, "host": host, "ingress": "repo-hooks"}, admin)
-    if kept is None:
+    wrong = _ready(loop, {**loop, "host": host, "ingress": "repo-hooks"}, admin)
+    if wrong:
         print(f"   {wrong}.\nNothing was changed.")
         return 2
     listening, how = hook_checks.gateway_reachable(host)
@@ -246,4 +246,4 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
                               "still answer GitHub, and the ping is what finds out. "))
     if not _yes("Move the loop onto webhooks?"):
         return _stop(loop['repo'])
-    return _move(args, loop, seen, host, admin, kept, name)
+    return _move(args, loop, seen, host, admin, name)

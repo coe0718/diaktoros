@@ -1,17 +1,15 @@
 """The finish step's third part: the loop is moved off the sweep onto webhooks (#3378).
 
-``Asks`` is on ``test_start_finish``'s fixture: the keyboard is a list and the verbs are
-recorded, not run, so it proves what the part says and asks, in what order, what it hands
-which verb, and when it undoes. ``Loop`` is the part against a real loop file, the real
-``set``, ``apply --hooks`` and ``arm``, and a GitHub that keeps the repository's webhooks
-(tests/_hook_world.py): what is on the repository and in the loop after it works, and after
-each way it fails.
+On ``test_start_finish``'s fixture: the keyboard is a list and the verbs are recorded, not
+run, so these prove what the part says and asks, in what order, what it hands which verb, and
+when it undoes. The part against a real loop file and a GitHub that keeps the repository's
+webhooks is tests/test_start_finish_webhooks_loop.py.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import argparse
+import contextlib
 import io
 import json
-import os
 import pathlib
 import sys
 import unittest
@@ -19,11 +17,10 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-import test_gate_shims as tgs  # noqa: E402
 import test_start_finish as fin  # noqa: E402
 import commands_doc  # noqa: E402
-from diaktoros import config, desktop_finish, hook_ping, wizard_finish  # noqa: E402
-from diaktoros.cli import as_seen, setup_command, start_declined, start_finish  # noqa: E402
+from diaktoros import wizard_finish  # noqa: E402
+from diaktoros.cli import as_seen, setup_command, start_declined  # noqa: E402
 from diaktoros.cli import start_finish_webhooks as hooks  # noqa: E402
 
 FIXED, GO = fin.FIXED, fin.GO
@@ -33,6 +30,7 @@ THERE = "https://hooks.example.test"
 YES = ["y", THERE, "y"]
 LOOP = {**fin.LOOP, "read_token": "owner", "host": "http://127.0.0.1:8644"}
 SEEN = json.dumps(LOOP).encode()
+MADE = [101, 102]
 UNDONE = ("It was undone: the webhooks this part created are deleted and the loop on "
           "acme/widgets hears from the watchdog's sweep again, as before.")
 
@@ -43,11 +41,21 @@ class Asks(fin.Finish):
         self.webhooks, self.found = True, (LOOP, SEEN)
         self.paused, self.unready, self.at, self.unproven = False, "", "moved", ""
         self.listening, self.left, self.undone = True, [], []
-        for name, does in (
-                ("_ready", lambda *_a: (None, self.unready) if self.unready else ({7}, "")),
-                ("_state", lambda *_a: self.at), ("_proven", lambda *_a: self.unproven),
-                ("_undo", lambda *a: self.undone.append(a[:5]) or self.left)):
-            self.enterContext(mock.patch.object(hooks, name, side_effect=does))
+        self.taken, self.creates, self.deliveries, self.proofs = [], MADE, set(), []
+
+        @contextlib.contextmanager
+        def recording():                                # what `apply --hooks` would have noted
+            yield list(self.creates)
+        for where, name, does in (
+                (hooks, "_ready", lambda *_a: self.unready),
+                (hooks, "_taken", lambda *_a: (self.taken, "")),
+                (hooks, "_proven", lambda *a: self.proofs.append(a) or self.unproven),
+                (hooks.undo, "state", lambda *_a: self.at),
+                (hooks.undo, "undo", lambda *a: self.undone.append(a[:5]) or self.left),
+                (hooks.hooks_made, "recording", recording),
+                (hooks.hook_ping, "known", lambda *_a: self.deliveries),
+                (hooks.config, "hook_roles", lambda _loop: ("reviewer", "fixer"))):
+            self.enterContext(mock.patch.object(where, name, side_effect=does))
         self.enterContext(mock.patch.object(hooks.start_fix_paused, "_paused",
                                             side_effect=lambda _lid: self.paused))
         self.enterContext(mock.patch.object(
@@ -211,7 +219,8 @@ class Undoes(Asks):
                 code, out = self.start(typed=[*FIXED, "n", *YES])
                 self.assertEqual(code, 1, out)
                 self.assertEqual(self.after_fix(), self.moved()[:ran])
-                self.assertEqual(self.undone, [("widgets", SEEN, THERE, {7}, "owner")])
+                made = [] if breaks == "set" else MADE      # what `apply` had created by then
+                self.assertEqual(self.undone, [("widgets", SEEN, THERE, made, "owner")])
                 self.assertIn(f"Webhooks were not set up: {why}.\n{UNDONE}", out)
                 self.assertIn("Nothing was saved.", out)
                 self.assertNotIn("Webhooks are in place", out)
@@ -226,22 +235,73 @@ class Undoes(Asks):
                       "the loop was not set back\nThen check: `hermes dk doctor --loop widgets`.", out)
         self.assertNotIn("It was undone", out)
 
-    def test_an_interrupt_after_the_move_undoes_it_and_is_still_an_interrupt(self):
-        seen = []
+    def interrupted(self, at_verb: str, where: str) -> tuple:
+        """Ctrl-C as ``at_verb`` returns, with the loop then ``where``."""
+        seen, out, self.at = [], io.StringIO(), where
 
         def verb(*argv):
-            seen.append(argv)
-            if "--hooks" in argv:
+            seen.append(argv[0])
+            if argv[0] == at_verb:
                 raise KeyboardInterrupt
             return 0
-        out = io.StringIO()
         with mock.patch.object(setup_command, "_verb", side_effect=verb), redirect_stdout(out):
             with self.assertRaises(KeyboardInterrupt):
-                hooks._move(argparse.Namespace(), LOOP, SEEN, THERE, "owner", {7}, "acme/widgets")
-        self.assertEqual(len(seen), 2)
-        self.assertEqual(self.undone, [("widgets", SEEN, THERE, {7}, "owner")])
-        self.assertIn("Interrupted: undoing the move to webhooks.", out.getvalue())
-        self.assertIn(UNDONE, out.getvalue())
+                hooks._move(argparse.Namespace(), LOOP, SEEN, THERE, "owner", "acme/widgets")
+        return seen, out.getvalue()
+
+    def test_an_interrupt_after_the_move_undoes_it_and_is_still_an_interrupt(self):
+        for at_verb, ran, made in (("set", 1, []), ("apply", 2, MADE), ("arm", 3, MADE)):
+            with self.subTest(at_verb):
+                self.undone.clear()
+                seen, out = self.interrupted(at_verb, "moved")
+                self.assertEqual(seen, ["set", "apply", "arm"][:ran])
+                self.assertEqual(self.undone, [("widgets", SEEN, THERE, made, "owner")])
+                self.assertIn("\nInterrupted.\n\nWebhooks were not set up: it was interrupted.\n"
+                              + UNDONE, out)
+
+    def test_an_interrupt_in_a_set_that_changed_nothing_undoes_nothing(self):
+        seen, out = self.interrupted("set", "as it was")
+        self.assertEqual((seen, self.undone), (["set"], []))
+        self.assertEqual(out, "\nInterrupted.\n")
+
+    def test_an_interrupt_with_a_loop_that_is_not_the_one_shown_says_to_look(self):
+        for where in ("other", "unknown"):
+            with self.subTest(where):
+                seen, out = self.interrupted("set", where)
+                self.assertEqual((seen, self.undone), (["set"], []))
+                self.assertIn("The loop is not the one this part showed you", out)
+
+
+class Creates(Asks):
+    """Between the move and arming: only webhooks this run created, and only fresh pings."""
+
+    def failed(self, ran: int, why: str, made: list):
+        code, out = self.start(typed=[*FIXED, "n", *YES])
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.after_fix(), self.moved()[:ran])
+        self.assertEqual(self.undone, [("widgets", SEEN, THERE, made, "owner")])
+        self.assertIn(f"Webhooks were not set up: {why}.\n{UNDONE}", out)
+
+    def test_a_webhook_for_the_loops_routes_that_appeared_meanwhile_stops_it_before_apply(self):
+        self.taken = [55]
+        self.failed(1, "a webhook for one of the loop's routes appeared on the repository "
+                       "meanwhile (55), and this part does not start over one", [])
+
+    def test_an_apply_that_did_not_create_every_webhook_itself_is_a_failure_before_arm(self):
+        self.creates = [101]
+        self.failed(2, "`apply --hooks` did not create every webhook itself: one for the loop's "
+                       "routes appeared on the repository meanwhile", [101])
+
+    def test_deliveries_that_cannot_be_read_before_arm_are_a_failure_before_arm(self):
+        self.deliveries = None
+        self.failed(2, "the new webhooks' deliveries could not be read, so a ping could not be "
+                       "told from an older one", MADE)
+
+    def test_the_proof_is_asked_of_the_created_webhooks_with_what_each_had_before_arm(self):
+        self.deliveries = {7, 8}
+        code, out = self.start(typed=[*FIXED, "n", *YES])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.proofs, [("widgets", "owner", {101: {7, 8}, 102: {7, 8}})])
 
 
 class Kept(Asks):
@@ -264,207 +324,6 @@ class Kept(Asks):
         code, out = self.start("--webhook-host", THERE, typed=["acme/widgets", "y", "y"])
         self.assertEqual((code, self.setups), (0, self.moved()), out)
         self.assertFalse(start_declined.has(LOOP, "webhooks"))
-
-
-def world(**change) -> dict:
-    return {"hooks": [], "deliveries": {}, "ping": 200, "refuse": [], "fail": [], "calls": [],
-            **change}
-
-
-class Loop(tgs.Base):
-    """Against a real loop file, the real verbs, and a GitHub that keeps the webhooks."""
-
-    def setUp(self):
-        super().setUp()
-        self.github = self.tmp / "hook-world.json"
-        self.set_world()
-        self.enterContext(mock.patch.dict(os.environ, {
-            "HOOK_WORLD": str(self.github),
-            "DIAKTOROS_GH_STUB": str(pathlib.Path(__file__).with_name("_hook_world.py"))}))
-        self.enterContext(mock.patch.object(hook_ping, "PING_WAIT", 0.0))
-        self.install("acme/widgets")
-        for argv in (["set", "--loop", "widgets", "--ingress", "sweep"], ["arm", "--loop", "widgets"]):
-            rc, out = self.run_cli(argv)
-            self.assertEqual(rc, 0, out)
-        self.file = config.config_dir() / "widgets.json"
-        self.loop, self.shown = start_finish.unfinished("acme/widgets", "webhooks")
-        self.reader = self.loop["read_token"]
-        self.after = {**self.loop, "host": THERE, "ingress": "repo-hooks"}
-
-    def set_world(self, **change):
-        now = json.loads(self.github.read_text()) if self.github.exists() else world()
-        self.github.write_text(json.dumps({**now, **change}))
-
-    def on_github(self, key="hooks"):
-        return json.loads(self.github.read_text())[key]
-
-    def writes(self) -> list:
-        return [call[0] for call in self.on_github("calls") if call[0] != "GET"]
-
-    def move(self) -> tuple:
-        kept, wrong = hooks._ready(self.loop, self.after, self.reader)
-        self.assertEqual(wrong, "")
-        out = io.StringIO()
-        with redirect_stdout(out):
-            code = hooks._move(argparse.Namespace(), self.loop, self.shown, THERE, self.reader,
-                               kept, "acme/widgets")
-        return code, out.getvalue()
-
-    def as_it_was(self):
-        self.assertEqual(json.loads(self.file.read_bytes()), json.loads(self.shown))
-        self.assertIsNotNone(start_finish.unfinished("acme/widgets", "webhooks"))
-
-    def test_it_works_and_the_loop_is_on_webhooks_that_are_live_and_answered(self):
-        code, out = self.move()
-        self.assertEqual(code, 0, out)
-        self.assertIn("Webhooks are in place", out)
-        self.assertEqual(hooks._state("widgets", self.shown, THERE), "moved")
-        made = self.on_github()
-        self.assertEqual(sorted(hook["config"]["url"] for hook in made),
-                         [f"{THERE}/p/coder/webhooks/widgets-fix", f"{THERE}/p/critic/webhooks/widgets-review"])
-        self.assertTrue(all(hook["active"] for hook in made))
-        self.assertIsNone(start_finish.unfinished("acme/widgets", "webhooks"), "nothing left to offer")
-        self.assertEqual(hooks._proven("widgets", self.reader), "")
-
-    def test_a_ping_the_gateway_refuses_undoes_everything(self):
-        self.set_world(ping=401)
-        code, out = self.move()
-        self.assertEqual(code, 1, out)
-        self.assertIn("Webhooks were not set up: `arm` could not make them live, or the gateway "
-                      f"refused GitHub's ping.\n{UNDONE}", out)
-        self.assertEqual(self.on_github(), [])
-        self.as_it_was()
-
-    def test_a_ping_nobody_saw_arrive_is_a_failure_here_though_arm_only_warns(self):
-        self.set_world(ping=None)
-        code, out = self.move()
-        self.assertEqual(code, 1, out)
-        self.assertIn("no ping delivery seen", out)                # arm's warning: it exited 0
-        self.assertIn("Webhooks were not set up: GitHub's ping of webhook 101, 102 was not "
-                      f"answered by the gateway at {THERE}.\n{UNDONE}", out)
-        self.assertEqual(self.on_github(), [])
-        self.as_it_was()
-
-    def test_a_hook_that_was_there_before_survives_the_undo(self):
-        theirs = {"id": 55, "active": True, "name": "web", "events": ["push"],
-                  "config": {"url": "https://ci.example.test/hook", "content_type": "json"}}
-        self.set_world(hooks=[theirs], ping=500)
-        code, out = self.move()
-        self.assertEqual(code, 1, out)
-        self.assertEqual(self.on_github(), [theirs])
-        self.as_it_was()
-
-    def test_it_does_not_start_over_a_hook_for_one_of_the_loops_routes(self):
-        for url in (f"{THERE}/p/critic/webhooks/widgets-review",        # this install's
-                    "https://old.example.test/webhooks/widgets-fix"):   # another's, same route
-            with self.subTest(url):
-                self.set_world(hooks=[{"id": 9, "active": False, "config": {"url": url}}], calls=[])
-                kept, wrong = hooks._ready(self.loop, self.after, self.reader)
-                self.assertIsNone(kept)
-                self.assertIn("acme/widgets already has webhooks for this loop's routes (9). This "
-                              "part creates the webhooks it then answers for, and would delete "
-                              "them to undo itself", wrong)
-                self.assertIn(f"`hermes dk set --loop widgets --host {THERE} --ingress repo-hooks`, "
-                              "then `hermes dk apply --loop widgets --hooks` and `hermes dk arm "
-                              "--loop widgets`", wrong)
-                self.assertEqual(self.writes(), [])
-
-    def test_an_account_that_cannot_read_the_webhooks_is_told_what_it_takes(self):
-        self.set_world(refuse=[self.reader])
-        kept, wrong = hooks._ready(self.loop, self.after, self.reader)
-        self.assertIsNone(kept)
-        self.assertIn(f"{self.reader} cannot read the webhooks of acme/widgets (", wrong)
-        self.assertIn("a fine-grained token: Webhooks, read and write", wrong)
-        self.assertIn("`hermes dk set --loop widgets --token LOGIN=/abs/path/to/its/token`, then "
-                      f"`hermes dk start --webhook-host {THERE} --hook-admin LOGIN`", wrong)
-        self.assertEqual(self.writes(), [])
-
-    def test_an_account_the_loop_has_no_token_for_is_refused_before_github_is_asked(self):
-        kept, wrong = hooks._ready(self.loop, self.after, "stranger")
-        self.assertIsNone(kept)
-        self.assertIn("--admin-token 'stranger' has no credential mapped on this loop", wrong)
-        self.assertEqual(self.on_github("calls"), [])
-
-    def test_a_hook_github_will_not_delete_is_named_and_the_loop_still_goes_back(self):
-        self.set_world(ping=401, fail=["DELETE"])
-        code, out = self.move()
-        self.assertEqual(code, 1, out)
-        for number in (101, 102):
-            self.assertIn(f"webhook {number} was not deleted (", out)
-            self.assertIn(f"`gh api -X DELETE repos/acme/widgets/hooks/{number}`", out)
-        self.assertIn("Undoing it did not finish.", out)
-        self.assertNotIn("was not set back", out)
-        self.as_it_was()
-
-    def test_the_undo_deletes_only_hooks_that_were_not_there_when_it_started(self):
-        # ``_ready`` does not start over a hook for the loop's routes; were one there all the
-        # same, it is not this part's to delete.
-        code, out = self.move()
-        self.assertEqual(code, 0, out)
-        left = hooks._undo("widgets", self.shown, THERE, {101}, self.reader, lambda *_a: 0)
-        self.assertEqual(left, [])
-        self.assertEqual([hook["id"] for hook in self.on_github()], [101])
-
-    def test_a_loop_something_else_changed_meanwhile_is_not_set_back(self):
-        rc, out = self.run_cli(["set", "--loop", "widgets", "--host", THERE, "--ingress", "repo-hooks"])
-        self.assertEqual(rc, 0, out)
-        rc, out = self.run_cli(["set", "--loop", "widgets", "--cap", "7"])
-        self.assertEqual(rc, 0, out)
-        ran = []
-        left = hooks._undo("widgets", self.shown, THERE, set(), self.reader, lambda *a: ran.append(a))
-        self.assertEqual(ran, [])
-        self.assertEqual(len(left), 1)
-        self.assertIn("the loop is no longer as this part left it, so it was not set back onto the "
-                      "sweep. Look first (`hermes dk status --loop widgets`), then: `hermes dk set "
-                      "--loop widgets --host https://gateway.example --ingress sweep`", left[0])
-        self.assertEqual(json.loads(self.file.read_bytes())["cap"], 7)
-
-    def test_where_the_loop_is_against_the_one_shown(self):
-        self.assertEqual(hooks._state("widgets", self.shown, THERE), "as it was")
-        rc, out = self.run_cli(["set", "--loop", "widgets", "--host", THERE, "--ingress", "repo-hooks"])
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(hooks._state("widgets", self.shown, THERE), "moved")
-        self.assertEqual(hooks._state("widgets", self.shown, "https://else.example.test"), "other")
-        self.file.write_text("{not json")
-        self.assertEqual(hooks._state("widgets", self.shown, THERE), "unknown")
-
-    def test_too_few_webhooks_is_not_proof(self):
-        code, out = self.move()
-        self.assertEqual(code, 0, out)
-        self.set_world(hooks=self.on_github()[:1])
-        self.assertEqual(hooks._proven("widgets", self.reader),
-                         "the loop needs 2 webhooks and the repository has 1 of them")
-
-    def test_the_desktop_page_does_not_show_the_part_yet(self):
-        self.assertTrue(wizard_finish.lacks(self.loop, "webhooks"))
-        self.assertNotIn("webhooks", desktop_finish.where(self.loop)["finish_lacks"])
-        self.assertIn("webhooks", start_declined.PARTS)
-
-
-class Answered(unittest.TestCase):
-    LOOP = {"id": "widgets", "repo": "acme/widgets", "read_token": "owner"}
-
-    def ask(self, deliveries, error=""):
-        calls = []
-
-        def fetch(_loop, path, **kwargs):
-            calls.append((kwargs.get("method", "GET"), path))
-            return (None, error) if error else (deliveries, "")
-        with mock.patch.object(hook_ping.gh, "fetch", side_effect=fetch):
-            found = hook_ping.answered(self.LOOP, 101, None, wait=0)
-        self.assertEqual({method for method, _path in calls}, {"GET"}, "it sends nothing")
-        return found
-
-    def test_only_a_newest_ping_answered_2xx_is_a_yes(self):
-        ping = {"event": "ping", "status_code": 200, "delivered_at": "2026-12-26T00:00:01Z"}
-        late = {"event": "ping", "status_code": 401, "delivered_at": "2026-12-26T00:00:02Z"}
-        self.assertTrue(self.ask([ping]))
-        self.assertTrue(self.ask([{**late, "event": "pull_request"}, ping]))
-        for none in ([], [late], [ping, late], [{**ping, "status_code": None}],
-                     [{**ping, "event": "pull_request"}]):
-            with self.subTest(none):
-                self.assertFalse(self.ask(none))
-        self.assertFalse(self.ask(None, error="HTTP 404"))
 
 
 if __name__ == "__main__":

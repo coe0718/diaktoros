@@ -27,7 +27,7 @@ from .. import (
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks
 from ..config import host_guards
-from . import hook_rollback
+from . import hook_rollback, hooks_made
 
 
 # The Hermes plugin context register_cli was given: `migrate` writes settings through it (#425).
@@ -481,6 +481,7 @@ def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list
                 raise config.ConfigError(f"hook creation not confirmed for {url}: "
                                          f"{hook_write_need(loop, token_login)}")
             created.append(result["id"])
+            hooks_made.note(result["id"])
         state = "armed" if active else "paused"
         return [f"hook {id} → {url} ({state})" for id, (_, url, _) in zip(created, hooks, strict=True)]
     except (Exception, KeyboardInterrupt) as exc:   # Ctrl-C too (#2920); SystemExit keeps its meaning
