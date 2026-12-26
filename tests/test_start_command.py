@@ -138,7 +138,7 @@ class Start(unittest.TestCase):
     def test_the_ladder_it_prints_is_the_step_list(self):
         _code, out = self.start(typed=["acme/widgets", TOKEN, "7", "n"])
         # The rungs, the one after "fix" among them (#3378); the whole install is the other way in.
-        rungs = (*wizard_steps.STEPS[:-1], wizard_steps.FINISH)
+        rungs = wizard_steps.STEPS[:-1]
         self.assertEqual([step.key for step in rungs], ["preflight", "try", "review", "fix", "finish"])
         for number, step in enumerate(rungs):
             self.assertIn(f"  {number}. {step.title}: {step.result}.\n", out)
@@ -147,6 +147,8 @@ class Start(unittest.TestCase):
         self.assertLess(out.index("  4. Finish the loop"), out.index("Then, if you want it, label new issues"))
         self.assertIn("  Or all at once, with webhooks: install a loop with `hermes dk setup`.\n", out)
         self.assertNotIn("4. Install a loop", out)
+        self.assertNotIn("5. ", out)
+        self.assertEqual(out.count("Finish the loop: "), 1)
         self.assertIn(f"It needs {wizard_steps.step('review').needs}.", out)
 
     def test_every_answer_given_as_a_flag_is_not_asked_for(self):

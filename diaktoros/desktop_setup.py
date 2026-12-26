@@ -15,7 +15,7 @@ import re
 import shlex
 import tempfile
 
-from . import config, wizard_steps
+from . import config, wizard_finish, wizard_steps
 from .desktop_api import BadRequest, NotFound, _bounded
 
 ANSWER_MAX = 200            # characters of one answer: longer is no repository or number
@@ -52,6 +52,36 @@ CREDENTIAL_NAME = (CREDENTIAL + ". If it is the name of a profile, run `hermes d
 _FIXER_WAY = {"start": "hermes dk start --repo={repo}",
               "setup": "hermes dk setup --add-fixer --id={id}",
               "sweep": "hermes dk set --loop={id} --ingress=sweep"}
+
+
+def _finish(loop: dict) -> dict:
+    """Where ``loop`` stands on the finish step (#3378), by the terminal's own answers: the
+    parts it lacks, and whether ``hermes dk start`` would offer it one (``start``), was told no
+    to all of them (``declined``), or cannot reach it, as with two loops of one repository
+    (``hand``). A loop with no fixer is not at this step yet, and lacks nothing here."""
+    from .cli import start_declined, start_finish
+    lacks = [part for part in start_declined.PARTS
+             if config.has_fixer(loop) and not (loop.get(part) or {}).get("route")]
+    kept = [part for part in lacks if start_declined.has(loop, part)]
+
+    # ``unfinished`` answers only for the one loop of a repository, so its answer is this loop's.
+    offered = [part for part in lacks
+               if part not in kept and start_finish.unfinished(loop["repo"], part)]
+    way = ("" if not lacks else "start" if offered else
+           "declined" if kept == lacks else "hand")
+    return {"finish_lacks": lacks, "finish_way": way, "finish_command":
+            f"hermes dk start --repo={shlex.quote(loop['repo'])}" if way == "start" else ""}
+
+
+def _finish_state(loops: list, earlier_next: bool) -> str:
+    """The finish step's badge: next only where the terminal would offer a part and no earlier
+    step is next; "declined" when parts are missing only where the person said no."""
+    ways = {loop["finish_way"] for loop in loops if loop["fixer"]}
+    if not any(loop["fixer"] for loop in loops):
+        return "later"
+    if "start" in ways:
+        return "later" if earlier_next else "next"
+    return "blocked" if "hand" in ways else "declined" if "declined" in ways else "done"
 
 
 def _asks(step_key: str) -> tuple:
@@ -101,7 +131,8 @@ def setup_view() -> dict:
             "setup" if config.sweep_ingress(loop) else "sweep")
         loops.append({"id": loop["id"], "repo": loop["repo"], "fixer": not way, "fixer_way": way,
                       "fixer_command": _FIXER_WAY[way].format(
-                          id=shlex.quote(loop["id"]), repo=shlex.quote(loop["repo"])) if way else ""})
+                          id=shlex.quote(loop["id"]), repo=shlex.quote(loop["repo"])) if way else "",
+                      **_finish(loop)})
     kept = start_resume.peek() or {}       # read only: the terminal's `load` removes a stale file
     ways = {loop["fixer_way"] for loop in loops}
     # The fixer rung is next only where `hermes dk start` reaches it. A loop it cannot reach
@@ -110,9 +141,16 @@ def setup_view() -> dict:
              "try": "done" if loops else "next", "review": "done" if loops else "later",
              "fix": "next" if "start" in ways else "blocked" if ways - {""} else
                     "done" if loops else "later"}
+    state["finish"] = _finish_state(loops, "next" in state.values())
     shown, withheld = _kept(kept)
-    return {"steps": [dict(step, state=state[step["key"]]) for step in wizard_steps.describe()],
-            "next": next((key for key in _LADDER if state[key] == "next"), ""), "loops": loops,
+    # The finish step's parts after the adjudicator are steps of their own (``wizard_finish``);
+    # on the page they are what that one step needs.
+    more = "".join(f"; for {part.title.lower()}: {part.needs}" for part in wizard_finish.PARTS)
+    steps = [dict(step, state=state[step["key"]], needs=step["needs"] + (
+        more if step["key"] == "finish" else "")) for step in wizard_steps.describe()]
+    return {"steps": steps,
+            "next": next((key for key in (*_LADDER, "finish") if state[key] == "next"), ""),
+            "loops": loops,
             "kept": shown, "withheld": withheld, "profiles": _profiles(shown)}
 
 

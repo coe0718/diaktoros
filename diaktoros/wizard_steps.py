@@ -167,9 +167,8 @@ FINISH_NEEDS = (
     ("and your say-so before the loop is changed", ("--loop", "--if-config")),
 )
 
-# Not in STEPS yet: the terminal offers it (``cli/start_finish.py``), and it joins the list
-# both faces show when the desktop page has its rung, so neither face lists a step the other
-# cannot reach.
+# In STEPS, between "fix" and "loop": the terminal offers it (``cli/start_finish.py``), and the
+# desktop page shows where each loop stands on it (``desktop_setup``).
 FINISH = Step("finish", "Finish the loop", FINISH_ASKS,
               ", ".join(phrase for phrase, _flags in FINISH_NEEDS),
               "the same loop with an adjudicator: when a review and its fixes go round without "
@@ -191,6 +190,7 @@ STEPS = (
          "the same loop, now fixing what its reviews ask for on the pull requests the fixer's "
          "account opens, once you turn fixer pushes on", "setup",
          tuple(flag for _phrase, flags in FIX_NEEDS for flag in flags)),
+    FINISH,
     Step("loop", "Install a loop", (), ", ".join(phrase for phrase, _flags in LOOP_NEEDS),
          "reviews and fixes on every pull request, as `hermes dk setup` installs today", "setup",
          tuple(flag for _phrase, flags in LOOP_NEEDS for flag in flags)),

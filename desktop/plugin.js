@@ -1292,11 +1292,17 @@ function Settings() {
 // (GET /setup, POST /setup/command); the page holds none of them and adds no field of its own.
 // A secret ask is never an input: it is named as what the terminal will ask for.
 const SETUP_STATES = { check: 'Check any time', done: 'Done', next: 'Next', later: 'Later',
-  blocked: 'Not from here', other: 'The other way in' }
+  blocked: 'Not from here', other: 'The other way in', declined: 'Declined' }
 const SETUP_FIXER = {
   start: 'This loop only reviews. To give it a fixer, run in a terminal:',
   setup: 'This loop only reviews, and the wizard cannot tell it from another loop of its repository. To give it a fixer, run in a terminal:',
   sweep: 'This loop only reviews, and a fixer can be added only to a loop on the sweep. To move it there first, run in a terminal:' }
+// The finish step (#3378): what a loop with a fixer may still be given, each part optional.
+// Which parts a loop lacks and whether the terminal would offer one are the host's answers.
+const SETUP_PARTS = { adjudicator: 'an adjudicator', triage: 'labels on new issues' }
+const SETUP_FINISH = {
+  start: 'To be asked about it, run in a terminal:',
+  hand: 'The wizard cannot tell this loop from another loop of its repository, so it does not offer it here. hermes dk set and hermes dk triage add them by the loop\u2019s id.' }
 // The host's bounds: a profile's name may be as long as a directory's, and is never cut to fit.
 const SETUP_ANSWER_MAX = 200
 const SETUP_PROFILE_MAX = 255
@@ -1337,6 +1343,16 @@ function validateSetup(data) {
         !(loop.fixer ? loop.fixer_way === '' && loop.fixer_command === ''
           : Object.hasOwn(SETUP_FIXER, loop.fixer_way) && filled(loop.fixer_command) &&
             loop.fixer_command.startsWith('hermes dk '))) throw invalidResponse('setup')
+    // The finish step: only a loop with a fixer lacks a part, a part is named once, and the
+    // only command is the wizard's own, for the loop the terminal would offer it to.
+    const lacks = loop.finish_lacks
+    if (!Array.isArray(lacks) || !lacks.every(part => Object.hasOwn(SETUP_PARTS, part)) ||
+        new Set(lacks).size !== lacks.length || (lacks.length > 0 && !loop.fixer) ||
+        !(lacks.length === 0 ? loop.finish_way === ''
+          : ['start', 'hand', 'declined'].includes(loop.finish_way)) ||
+        !(loop.finish_way === 'start' ? filled(loop.finish_command) &&
+            loop.finish_command.startsWith('hermes dk start --repo=')
+          : loop.finish_command === '')) throw invalidResponse('setup')
   }
   return data
 }
@@ -1610,6 +1626,10 @@ function Setup() {
       data.loops.filter(loop => !loop.fixer).map(loop => jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
         settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '') + ': ' + SETUP_FIXER[loop.fixer_way],
         jsx(SetupCommand, { text: loop.fixer_command, copied, onCopy })] }, loop.id)),
+      data.loops.filter(loop => Object.hasOwn(SETUP_FINISH, loop.finish_way)).map(loop => jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+        settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '') + ': This loop can also have ' +
+          loop.finish_lacks.map(part => SETUP_PARTS[part]).join(' and ') + '. ' + SETUP_FINISH[loop.finish_way],
+        loop.finish_way === 'start' ? jsx(SetupCommand, { text: loop.finish_command, copied, onCopy }) : null] }, 'finish:' + loop.id)),
       !step ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-3', children: [
         jsx('h3', { className: 'text-sm font-medium', children: 'Next: ' + settingsText(step.title) }),
         // Kept answers are shown together or not at all: some of them would build a command that
