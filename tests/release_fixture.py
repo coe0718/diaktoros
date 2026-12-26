@@ -31,7 +31,8 @@ class History:
         self.release = {"draft": False, "prerelease": False,
                         "published_at": "2026-11-24T01:50:39Z"}
         self.releases: dict = {}       # other tags' releases
-        self.tags: set = set()         # other tags, with a release or without one
+        self.tags: dict = {}           # other tags -> their commit (None: the target's own)
+        self.default_branch = "main"
         self.fail: dict = {}           # a piece of a path -> the error its read fails with
         self.asked: list = []
         self.listing_order = None      # a fixed order for the closed list, when set
@@ -76,13 +77,16 @@ class History:
                 return None, error
         rest = path[len(f"/repos/{REPO}"):]
         if rest == "":
-            return {"default_branch": "main"}, ""
+            return {"default_branch": self.default_branch}, ""
         if rest == f"/git/ref/tags/{TAG}":
             return {"object": {"sha": sha(1)}}, ""
         if rest.startswith("/git/ref/tags/"):
-            tag = rest.removeprefix("/git/ref/tags/")
-            known = tag in self.tags or tag in self.releases
-            return ({"object": {"sha": sha(1)}}, "") if known else (None, "HTTP 404")
+            return None, "HTTP 404"
+        if rest.startswith("/commits/tags/"):
+            tag = rest.removeprefix("/commits/tags/")
+            if tag not in self.tags:
+                return None, "HTTP 422"                    # GitHub's answer for no such tag
+            return {"sha": self.tags[tag] or self.commits[-1]["sha"]}, ""
         if rest.startswith("/releases/tags/"):
             tag = rest.rsplit("/", 1)[1]
             release = self.release if tag == TAG else self.releases.get(tag)

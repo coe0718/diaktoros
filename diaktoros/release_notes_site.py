@@ -21,16 +21,23 @@ CARDS = 4
 _VERSION = re.compile(r"v\d+\.\d+\.\d+\Z")
 
 
-def _version(repo: str, ref: str, get, gaps: list) -> str | None:
-    """``ref`` when it is a version GitHub has a tag for, else null: a branch or a commit is not
-    one, whatever it is named (#3450), and the next one is not guessed. Asked here and only for
-    a name like a version, so no other format reads or says anything for it."""
+def _version(repo: str, to: dict, get, gaps: list) -> str | None:
+    """The target's name when it is a version whose tag is at the very commit the notes end at.
+    A branch may have a version's name, with or without a tag of that name somewhere else
+    (#3450), so the commits are compared; else null, since the next version is not guessed. Asked
+    here and only for a name like a version: no other format reads or says anything for it."""
+    ref = to["ref"]
     if not _VERSION.match(ref):
         return None
-    found, error = get(f"/repos/{repo}/git/ref/tags/{ref}")
-    if isinstance(found, dict):
+    found, error = get(f"/repos/{repo}/commits/tags/{ref}")      # an annotated tag's commit too
+    tagged = str(found.get("sha") or "") if isinstance(found, dict) else ""
+    if tagged and tagged == to["sha"]:
         return ref
-    if status_of(error) != 404:
+    if tagged:
+        gaps.append(f"the notes do not end at the tag {ref}" + (
+            f" but at {to['sha'][:7]}: is {ref} a branch too?" if to["sha"] else
+            ", as far as could be read.") + " The version is left out")
+    elif status_of(error) not in (404, 422):                     # 422: no such tag
         gaps.append(f"whether {ref} is a tag could not be read" + (f" ({error})" if error else ""))
     return None
 
@@ -42,11 +49,11 @@ def site(data: dict, get, cards: int = CARDS) -> dict:
     picked = sorted((e for e in changes if e["highlight"]), key=lambda e: e["number"])
     to, repo = data["to"], f"https://github.com/{data['repo']}"
     gaps = list(data["gaps"])
-    version = _version(data["repo"], to["ref"], get, gaps)
+    version = _version(data["repo"], to, get, gaps)
     release = to["release"] or {}
     out = {"version": version, "headline": "", "since": data["since"]["tag"],
            "released": (str(release.get("published_at") or "")[:10] or None
-                        if release.get("kind") == "published" else None),
+                        if version and release.get("kind") == "published" else None),
            "url": f"{repo}/releases/tag/{version}" if version else None,
            "notes_url": (f"{repo}/releases/tag/{version}" if version else
                          f"{repo}/compare/{data['since']['tag']}...{to['sha'] or to['ref']}"),

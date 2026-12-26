@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from release_fixture import REPO, TAG, History  # noqa: E402
+from release_fixture import REPO, TAG, History, sha  # noqa: E402
 from diaktoros import gh, release_notes, run_supervisor, selftest  # noqa: E402
 from diaktoros.cli import release_command  # noqa: E402
 from diaktoros.release_notes_entry import NOTE_MAX  # noqa: E402
@@ -85,7 +85,7 @@ class Site(unittest.TestCase):
     def test_a_tag_to_end_at_is_the_version(self):
         self.h.pull(1, "a", labels=HIGH)
         self.h.releases["v1.1.0"] = {"published_at": "2026-12-10T00:00:00Z"}
-        self.h.tags |= {"v1.2.0", "v1.2.0-rc1"}
+        self.h.tags = dict.fromkeys(("v1.1.0", "v1.2.0", "v1.2.0-rc1"))
         page = f"https://github.com/{REPO}/releases/tag/"
         for ref, version, released in (("v1.1.0", "v1.1.0", "2026-12-10"), ("v1.2.0", "v1.2.0", None),
                                        ("v1.2.0-rc1", None, None), ("main", None, None),
@@ -94,8 +94,21 @@ class Site(unittest.TestCase):
             self.assertEqual((data["version"], data["released"], data["url"]),
                              (version, released, page + ref if version else None), ref)
 
+    def test_a_branch_with_the_name_of_a_tag_elsewhere_is_not_the_version(self):
+        # Review of #3439, F3: v1.2.0 is a tag at the range's start and a branch that went on.
+        self.h.pull(1, "a", labels=HIGH)
+        self.h.tags = {"v1.2.0": sha(1)}
+        self.h.releases["v1.2.0"] = {"published_at": "2026-12-10T00:00:00Z"}
+        self.h.default_branch = "v1.2.0"
+        for argv in ((), ("--to", "v1.2.0")):
+            data = self.site(*argv)
+            self.assertEqual((data["version"], data["released"], data["url"]), (None, None, None))
+            self.assertIn(f"/compare/{TAG}...{self.h.commits[-1]['sha']}", data["notes_url"])
+            self.assertEqual(len(data["gaps"]), 1)
+            self.assertIn("do not end at the tag v1.2.0 but at", data["gaps"][0])
+
     def test_a_target_that_could_not_be_asked_about_is_a_gap(self):
-        self.h.fail = {"/git/ref/tags/v1.2.0": f"HTTP 502 {TOKEN}"}
+        self.h.fail = {"/commits/tags/v1.2.0": f"HTTP 502 {TOKEN}"}
         data = self.site("--to", "v1.2.0")
         self.assertEqual((data["version"], data["gaps"]),
                          (None, ["whether v1.2.0 is a tag could not be read (HTTP 502 [REDACTED])"]))
@@ -106,12 +119,12 @@ class Site(unittest.TestCase):
                       ("--format", "markdown", "--announce")):
             self.h.fail, self.h.asked = {}, []
             sound = self.run_cli("--to", "v1.2.0", *flags)
-            self.assertNotIn(f"/repos/{REPO}/git/ref/tags/v1.2.0", self.h.asked)
-            self.h.fail = {"/git/ref/tags/v1.2.0": "HTTP 502"}
+            self.assertNotIn(f"/repos/{REPO}/commits/tags/v1.2.0", self.h.asked)
+            self.h.fail = {"/commits/tags/v1.2.0": "HTTP 502"}
             self.assertEqual(self.run_cli("--to", "v1.2.0", *flags), sound, flags)
         self.h.fail, self.h.asked = {}, []
         self.site("--to", "main")                            # nor for a name like no version
-        self.assertNotIn(f"/repos/{REPO}/git/ref/tags/main", self.h.asked)
+        self.assertNotIn(f"/repos/{REPO}/commits/tags/main", self.h.asked)
 
     def test_no_highlight_is_an_empty_list_and_no_gap(self):
         self.h.pull(1, "a", body="Release note: x")
@@ -143,7 +156,7 @@ class Site(unittest.TestCase):
         spec.loader.exec_module(page)
         for n in range(1, 13):
             self.h.pull(n, f"fix: {n}", labels=["bug", "release-highlight"], body="Release note: <b>why</b>.")
-        self.h.tags.add("v1.1.0")
+        self.h.tags["v1.1.0"] = None
         with mock.patch.object(page, "REPO_URL", f"https://github.com/{REPO}"):
             html = page.section(self.site("--to", "v1.1.0"))
         self.assertEqual((html.count("<article"), html.count("&lt;b&gt;why&lt;/b&gt;.")), (4, 4))
