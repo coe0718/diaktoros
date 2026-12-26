@@ -54,16 +54,19 @@ def _parse_for_write(path: pathlib.Path, raw: bytes | None) -> dict:
     return data
 
 
-# -- optimistic concurrency against writers that do not take our lock -----------------------
+# -- optimistic concurrency against writers that take no lock ------------------------------
 #
-# Hermes's own CLI/dashboard subscription writers rewrite this file without the plugin's
-# ``flock``. So every plugin read-modify-write records the file's identity when it reads, and
-# re-checks it immediately before ``os.replace``: if a native writer published in between, the
-# plugin re-reads and re-applies its edit instead of publishing a registry built from stale
-# bytes. What remains is the gap between that last check and the ``rename`` itself (a few
-# syscalls), plus a native writer that read *before* our publish and writes *after* it — that
-# one overwrites us, and only the intent record + self-heal (``route_intent``) repairs it.
+# Hermes's CLI, dashboard and MCP event writers hold ``CORE_LOCK`` across their whole
+# read-modify-write (hermes-agent#130918), and ``_registry_lock`` takes it too. An older Hermes
+# and a hand edit take no lock. So every plugin read-modify-write also records the file's identity
+# when it reads, and re-checks it immediately before ``os.replace``: if such a writer published in
+# between, the plugin re-reads and re-applies its edit instead of publishing a registry built from
+# stale bytes. What remains, for those writers only, is the gap between that last check and the
+# ``rename`` itself (a few syscalls), plus one that read *before* our publish and writes *after*
+# it — that one overwrites us, and only the intent record + self-heal (``route_intent``) repairs it.
 
+# The name is Hermes's (``hermes_cli.webhook._SUBSCRIPTIONS_LOCK_FILENAME``), beside the registry.
+CORE_LOCK = ".webhook_subscriptions.lock"
 CONFLICT_RETRIES = 5
 
 
@@ -136,12 +139,18 @@ def _transact(path: pathlib.Path, edit):
 
 @contextmanager
 def _registry_lock(path: pathlib.Path):
-    """Serialize cooperating plugin writers on a persistent sibling inode.
+    """Serialize registry writers: the plugin's own lock, then Hermes's, always in that order.
 
-    Hermes CLI/dashboard subscription writers do not take this lock.
+    The plugin's lock is kept so an older plugin still running beside this one is excluded too.
     """
     hostdirs.ensure(path.parent)
-    lock = path.with_name(path.name + ".lock")
+    with _flocked(path.with_name(path.name + ".lock")), _flocked(path.with_name(CORE_LOCK)):
+        yield
+
+
+@contextmanager
+def _flocked(lock: pathlib.Path):
+    """Hold ``flock`` on a persistent, private lock file."""
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(lock, flags, 0o600)
     try:

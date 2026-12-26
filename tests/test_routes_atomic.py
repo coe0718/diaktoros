@@ -92,7 +92,8 @@ class RouteRegistryTest(unittest.TestCase):
         self.assertNotIsInstance(create_error.exception, routes.RegistryDurabilityError)
         self.assertNotIsInstance(remove_error.exception, routes.RegistryDurabilityError)
         self.assertEqual(self.path.read_bytes(), original)
-        self.assertEqual(set(self.path.parent.iterdir()) - {self.path, self.path.with_name(self.path.name + ".lock")}, set())
+        self.assertEqual(set(self.path.parent.iterdir()) - {self.path, self.path.with_name(self.path.name + ".lock"),
+                                                              self.path.with_name(routes.CORE_LOCK)}, set())
 
     def test_failed_mid_write_leaves_original_bytes_and_no_temp(self):
         self.create()
@@ -109,7 +110,8 @@ class RouteRegistryTest(unittest.TestCase):
         self.assertNotIsInstance(create_error.exception, routes.RegistryDurabilityError)
         self.assertNotIsInstance(remove_error.exception, routes.RegistryDurabilityError)
         self.assertEqual(self.path.read_bytes(), original)
-        self.assertEqual(set(self.path.parent.iterdir()) - {self.path, self.path.with_name(self.path.name + ".lock")}, set())
+        self.assertEqual(set(self.path.parent.iterdir()) - {self.path, self.path.with_name(self.path.name + ".lock"),
+                                                              self.path.with_name(routes.CORE_LOCK)}, set())
 
     def test_failed_directory_sync_reports_published_but_unconfirmed(self):
         self.create()
@@ -134,7 +136,8 @@ class RouteRegistryTest(unittest.TestCase):
         self.assertNotEqual(self.path.read_bytes(), original)
         self.assertNotEqual(self.path.stat().st_ino, original_inode)
         self.assertEqual(set(json.loads(self.path.read_text())), {"one", "two"})
-        self.assertEqual(set(self.path.parent.iterdir()) - {self.path, self.path.with_name(self.path.name + ".lock")}, set())
+        self.assertEqual(set(self.path.parent.iterdir()) - {self.path, self.path.with_name(self.path.name + ".lock"),
+                                                              self.path.with_name(routes.CORE_LOCK)}, set())
 
     def test_malformed_existing_json_fails_closed_for_both_writers(self):
         original = b'{"one": {"secret": "keep"}, broken'

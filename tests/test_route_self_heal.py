@@ -1,7 +1,7 @@
 """Issue #1: the plugin's intent record, self-heal, and optimistic registry writes.
 
-Hermes's CLI/dashboard rewrite the shared webhook registry without the plugin's lock. These
-tests play that native writer: plain ``write_text`` calls that ignore the lock entirely.
+A hand edit or an older Hermes rewrites the shared webhook registry with no lock. Most tests here
+play that native writer: plain ``write_text`` calls that ignore the lock entirely.
 """
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ import json
 import os
 import pathlib
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -59,7 +61,7 @@ class Fixture(unittest.TestCase):
         return json.loads(self.subs.read_text())
 
     def native(self, mutate):
-        """A Hermes CLI/dashboard write: read, edit, rewrite — no plugin lock taken."""
+        """A hand edit or an older Hermes's write: read, edit, rewrite — no lock taken."""
         data = json.loads(self.subs.read_text())
         mutate(data)
         self.subs.write_text(json.dumps(data))
@@ -307,7 +309,37 @@ class OptimisticWriteTest(Fixture):
         self.assertEqual(n[0], routes.CONFLICT_RETRIES)
         self.assertIn("widgets-review", self.live())
         self.assertEqual([p.name for p in self.subs.parent.iterdir() if p.name.startswith(".")],
-                         [])
+                         [routes.CORE_LOCK])     # no temp file left behind
+
+    def test_a_plugin_write_waits_for_hermes_own_registry_lock(self):
+        """Hermes reads the registry, a plugin route is added, Hermes writes what it read: without
+        its lock the plugin's route is gone. The child plays Hermes's writer (its lock file, its
+        ``flock``); the plugin's write must land after it, on top of its edit."""
+        child = subprocess.Popen([sys.executable, "-c", """
+import fcntl, json, pathlib, sys
+subs = pathlib.Path(sys.argv[1])
+with open(subs.with_name(".webhook_subscriptions.lock"), "a+b") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    data = json.loads(subs.read_text())
+    print("read", flush=True)
+    sys.stdin.readline()
+    data["hermes-new"] = {"secret": "h"}
+    subs.write_text(json.dumps(data))
+""", str(self.subs)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait, 10)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "read")
+        writer = threading.Thread(target=self.install, kwargs={"record": False})
+        writer.start()
+        writer.join(0.5)
+        waited = writer.is_alive()
+        child.communicate("go\n", timeout=10)
+        writer.join(10)
+        self.assertFalse(writer.is_alive())
+        self.assertTrue(waited, "the plugin wrote while Hermes held its registry lock")
+        self.assertEqual(set(self.live()),
+                         {"other-plugin", "hermes-new", "widgets-review", "widgets-fix"})
 
     def test_heal_racing_a_native_write_keeps_both(self):
         before = self.install()

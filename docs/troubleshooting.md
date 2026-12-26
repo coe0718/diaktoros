@@ -348,8 +348,9 @@ needs [`hermes dk redrive ID`](commands.md#redrive).
 
 ## Routes were overwritten or changed under you
 
-**Cause:** native gateway subscription edits may not take the plugin's lock. Optimistic
-writes and recorded intent mitigate but cannot eliminate every last-syscall race.
+**Cause:** a hand edit of `webhook_subscriptions.json`, or a Hermes from before its own registry
+lock, takes no lock. Optimistic writes and recorded intent mitigate but cannot eliminate every
+last-syscall race with those. Current Hermes and the plugin share one lock.
 **Action:** inspect doctor route contract/intent and use its repair recommendation:
 
 ```bash

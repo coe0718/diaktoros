@@ -26,7 +26,8 @@ HELPERS = {
     ("diaktoros.observer", "lock_path"): "builds <ledger>.lock beside the ledger it is given",
     ("diaktoros.observer", "_lock"): "flocks lock_path(path)",
     ("diaktoros.observer", "_record"): "takes _lock(path)",
-    ("diaktoros.routes", "_registry_lock"): "flocks <registry>.lock beside the registry",
+    ("diaktoros.routes", "_registry_lock"): "flocks <registry>.lock and Hermes's own "
+                                             "registry lock, both beside the registry",
     ("diaktoros.routes", "_transact"): "takes _registry_lock(path)",
     ("diaktoros.state.ledger", "claim_lock"): "flocks <db>.claims.lock beside the ledger",
     ("diaktoros.run_supervisor.shadow_owing", "claim_lock"): "takes ledger.claim_lock(db)",
