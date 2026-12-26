@@ -350,7 +350,9 @@ needs [`hermes dk redrive ID`](commands.md#redrive).
 
 **Cause:** a hand edit of `webhook_subscriptions.json`, or a Hermes from before its own registry
 lock, takes no lock. Optimistic writes and recorded intent mitigate but cannot eliminate every
-last-syscall race with those. Current Hermes and the plugin share one lock.
+last-syscall race with those. Current Hermes and the plugin share one lock. When a sweep's alert
+says another program holds that lock, the routes are restored by a later sweep; if it repeats, a
+`hermes` process is stuck and has to be stopped.
 **Action:** inspect doctor route contract/intent and use its repair recommendation:
 
 ```bash

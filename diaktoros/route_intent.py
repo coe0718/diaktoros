@@ -570,6 +570,10 @@ def _heal(loop: dict, label: str, adopt: bool) -> list[str]:
         restored, conflicts, refreshed = routes.heal_entries(
             current, {name: watched(role_of[name]) for name in expected}, owned,
             profiles=configured_profiles(loop))
+    except routes.RegistryBusyError as exc:
+        return lines + [f"⏳ Diaktoros {label} — routes differ from the intent record, but {exc}: NOT "
+                        "restored this sweep. The next sweep tries again; if this repeats, a Hermes "
+                        "or `hermes dk` process is stuck holding it."]
     except (OSError, ValueError) as exc:
         return lines + [f"⚠️ Diaktoros {label} — route registry changed by another writer and "
                         f"could NOT be restored (fail closed): {exc}"]
