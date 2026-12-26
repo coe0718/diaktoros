@@ -207,7 +207,9 @@ It goes one step at a time, asks only what the step in front of it needs, and of
 
    On a later run each part is offered again: once `hermes dk start` knows the repository, and
    finds no loop there that only reviews, it looks for one that has a fixer and lacks the part,
-   shows it and asks. Yes goes straight to that part; no goes on with step 1.
+   shows it and asks. Yes goes straight to that part. After a no it asks whether to go on to
+   one review (step 1), since that asks for a GitHub token; a no there ends the run with
+   nothing changed. A run that named a pull request (`--pr`) is not asked: it goes on.
 
    A no to a part is remembered for that loop, and the part is not offered to it again. To be
    asked again, give the part's flag (`--adjudicator-profile`, or any `--triage-` flag). The no
@@ -771,14 +773,15 @@ What it reads, and what it says:
   zero, so an empty range has no such line), who to thank, the highlights, then each kind
   folded, and the gaps when there are any. Nothing is written for you there either.
 - **`--format site`** gives the data of the website's "New in" section as JSON, to commit in the
-  release pull request as `docs/site/release.json`: the version (null unless `--to` is a tag such
-  as `v0.8.0`), the counts by kind, every highlight in number order, and the gaps. Write the
-  headline, put the highlights in the order the page should show them, and read the gaps. A
-  highlight's `note` is the first line of its description that begins `Release note:`, up to 280
-  characters, on one line, as plain text. It is not read from a quote, a list or anything indented,
-  nor after a line that may open a code block, a comment or HTML, so put it near the top; when one
-  is there and was not read, was cut or seems to go on below, the gaps say so. With no such line
-  the note is null, and the page only names the pull request.
+  release pull request as `docs/site/release.json`: the version (null unless the target has a
+  version's name, such as `v0.8.0`, and is at the commit of the tag of that name), the counts by
+  kind, every highlight in number order, and the gaps. Write the headline, put the highlights in
+  the order the page should show them, and read the gaps. A highlight's `note` is the first line
+  of its description that begins `Release note:`, up to 280 characters, on one line, as plain
+  text. It is not read from a quote, a list or anything indented, nor after a line that may open
+  a code block, a comment or HTML, so put it near the top; when one is there and was not read,
+  was cut or seems to go on below, the gaps say so. With no such line the note is null, and the
+  page only names the pull request.
 - **Highlights** are the pull requests a maintainer labelled `release-highlight`, and no
   others: they are listed first, in number order, and again under their kind, where they are
   counted. Nothing is chosen or written for you. One reverted within the range is not one.

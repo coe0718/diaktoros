@@ -43,7 +43,7 @@ Nothing was posted to GitHub and nothing was installed.
 hermes dk start
 ```
 
-`start` checks the host, asks for the repository and token, lists open pull requests to pick from, and prints the review. It then offers a loop that only reviews (a second GitHub account's token, for the reviewer), and after that a fixer (a third account's token and a second Hermes profile; it pushes nothing until you turn fixer pushes on). Saying no at any step is a normal ending. `hermes dk` is short for `hermes diaktoros`; either works.
+`start` checks the host, asks for the repository and token, lists open pull requests to pick from, and prints the review. It then offers a loop that only reviews (a second GitHub account's token, for the reviewer), and after that a fixer (a third account's token and a second Hermes profile; it pushes nothing until you turn fixer pushes on). With a fixer in place it offers to finish the loop: an adjudicator, and labels on new issues, each its own question. Saying no at any step is a normal ending. `hermes dk` is short for `hermes diaktoros`; either works.
 
 ## What it is
 

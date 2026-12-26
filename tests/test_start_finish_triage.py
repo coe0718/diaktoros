@@ -177,17 +177,28 @@ class Later(Triage):
         self.assertEqual(self.setups, [self.turned_on()])
         self.assertNotIn("== the review it would post:", out)
 
-    def test_a_no_goes_on_with_the_one_review_and_changes_nothing(self):
-        code, out = self.start(typed=["acme/widgets", "n", fin.fix.TOKEN, "7", "n"])
+    def test_a_no_then_a_yes_goes_on_with_the_one_review_and_changes_nothing(self):
+        code, out = self.start(typed=["acme/widgets", "n", "y", fin.fix.TOKEN, "7", "n"])
         self.assertEqual((code, self.setups), (0, []), out)
         self.assertNotIn("labels no issues. When you want it", out)    # that is the part's own stop
         self.assertIn("== the review it would post:", out)
+        # What the desktop page says of its finish command rests on this (#3475): after the
+        # no it asks before the review, and only a yes brings the token and the pull request.
+        self.assertEqual(self.asked()[1:5], [MORE, fin.REVIEW_Q, fin.fix.review.base.TOKEN_Q,
+                                             fin.fix.review.base.PR_Q])
+
+    def test_a_no_to_the_part_and_to_the_review_asks_for_no_token(self):
+        code, out = self.start(typed=["acme/widgets", "n", "n"])
+        self.assertEqual((code, self.setups), (0, []), out)
+        self.assertEqual(self.asked()[1:], [MORE, fin.REVIEW_Q])
+        self.assertIn("Stopping here; nothing was changed.", out)
+        self.assertNotIn("== the review it would post:", out)
 
     def test_with_no_adjudicator_either_both_are_asked_and_two_noes_go_on(self):
         self.adjudicated = False
-        code, out = self.start(typed=["acme/widgets", "n", "n", fin.fix.TOKEN, "7", "n"])
+        code, out = self.start(typed=["acme/widgets", "n", "n", "y", fin.fix.TOKEN, "7", "n"])
         self.assertEqual((code, self.setups), (0, []), out)
-        self.assertEqual(self.asked()[1:3], [fin.LATER, MORE])
+        self.assertEqual(self.asked()[1:4], [fin.LATER, MORE, fin.REVIEW_Q])     # asked once, after both
         self.assertIn("== the review it would post:", out)
         going = "Going on with one review, which changes nothing here."
         self.assertEqual(out.count(going), 1)
@@ -200,7 +211,7 @@ class Later(Triage):
 
     def test_a_no_is_remembered_for_this_part_alone_and_a_flag_asks_again(self):
         loop = self.found[0]
-        code, out = self.start(typed=["acme/widgets", "n", fin.fix.TOKEN, "7", "n"])
+        code, out = self.start(typed=["acme/widgets", "n", "n"])
         self.assertEqual(code, 0, out)
         self.assertIn("   Kept: this loop is not offered labels on new issues again. To be asked: "
                       "`hermes dk start --triage-profile PROFILE`.\n", out)
