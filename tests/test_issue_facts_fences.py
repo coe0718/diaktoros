@@ -71,9 +71,13 @@ class Fences(Mocked):
         """Review of #3434: after any other quote the line is the item's own text."""
         shut = (">", "> # title", "> ---", "> text\n  >", "> text\n  > ===", "> ```\n  > code",
                 "> ```\n  > code\n  > ```", ">     code", "> -", "> - # title", "> > # title",
-                "> - ```\n  >   code", "> [a]: /url", "> [a]:\n  > /url", "> [a]: /url\n  > 'title'", "> <?php\n  > code")
+                "> - ```\n  >   code", "> [a]: /url", "> [a]:\n  > /url",
+                "> [a]: /url\n  > 'title'", "> <?php\n  > code",
+                "> # title\n  > [a]: /url", "> [a]:", "> [a]: /url 'its", "> [a\n  > b]: /url")
         for quote, own in (*((q, True) for q in shut), ("> text", False), ("> - text", False),
-                           ("> > text", False), ("> # title\n  > text", False)):
+                           ("> > text", False), ("> # title\n  > text", False),
+                           ("> text\n  > [a]: /url", False), ("> see [a]: text", False),       # #3443
+                           ("> [a]: /url\n  > text", False), ("> [a]: is not one", False)):
             with self.subTest(quote):
                 self.assertEqual("three: export flag" in check(f"-\n  {quote}\n  three: export flag\n"), own)
                 manual = issue_facts.manual_items(f"## Manual checks\n-\n  {quote}\n  Check layout\n")
