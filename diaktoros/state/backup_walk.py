@@ -153,18 +153,23 @@ class Pruned(set):
     secrets: frozenset = frozenset()
 
 
-def _secrets(paths) -> frozenset:
-    """What the credential files at ``paths`` (``backup.token_paths``) are, each as its device and
-    inode, so a walk knows one under any name (#4136)."""
+def _secrets(held: dict, error) -> frozenset:
+    """What the credential files in ``held`` (each loop's ``backup.token_paths``) are, each as its
+    device and inode, so a walk knows one under any name (#4136). A path that no file can have
+    raises ``error``: an archive that lists it is one no restore takes (``plain_paths``)."""
     found = set()
-    for path in map(os.path.expanduser, paths):
+    for loop, login, path in ((loop, *token) for loop, tokens in held.items() for token in tokens.items()):
+        if not nameable(path):
+            raise error(f"loop {loop}: no file can have the token path it gives {login}, "
+                        f"{ascii(path)}; correct it in the loop file")
+        path = os.path.expanduser(path)
         with contextlib.suppress(OSError):          # not there: nothing to leave out
             if os.path.isabs(path):                 # else Hermes keeps it, not a file
                 found.add(_same(path))
     return frozenset(found)
 
 
-def caches(state_dirs, error, wanted=(), secrets=()) -> Pruned:
+def caches(state_dirs, error, wanted=(), secrets=None) -> Pruned:
     """What the cache directories of these loop state directories are, each as its device and
     inode: ``hostdirs.CACHE_DIRS`` directly in one. By what it is, not by how it is spelled or
     where a walk meets it: one loop's state directory inside another's, or two loops sharing one,
@@ -173,8 +178,8 @@ def caches(state_dirs, error, wanted=(), secrets=()) -> Pruned:
 
     Nor, for this call, is one with a ``wanted`` path below it (told by real path, whichever
     name reaches it): the undo backup of a restore takes the files that restore overwrites, and
-    a restore writes whatever its archive holds, in a cache directory or not. ``secrets``: the
-    paths of credential files, which no walk takes either."""
+    a restore writes whatever its archive holds, in a cache directory or not. ``secrets``: each
+    loop's credential files (``_secrets``), which no walk takes either."""
     found, above, roots = Pruned(), set(), set()
     for folder in {os.path.dirname(want) for want in wanted}:
         folder = os.path.realpath(folder)
@@ -199,7 +204,7 @@ def caches(state_dirs, error, wanted=(), secrets=()) -> Pruned:
             if not stat.S_ISREG(seen.st_mode):
                 if os.path.realpath(path) not in above:
                     found.add((seen.st_dev, seen.st_ino))
-    found.roots, found.secrets = frozenset(roots), _secrets(secrets)
+    found.roots, found.secrets = frozenset(roots), _secrets(secrets or {}, error)
     return found
 
 

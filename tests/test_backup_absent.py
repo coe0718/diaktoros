@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
 from diaktoros import cli, config, doctor, routes  # noqa: E402
 from diaktoros.cli import common as cli_common  # noqa: E402
-from diaktoros.state import backup, backup_reads, backup_walk  # noqa: E402
+from diaktoros.state import backup, backup_reads, backup_walk, migrate, restore_checks  # noqa: E402
 
 EIO = OSError(errno.EIO, "Input/output error")
 REAL_CRON_JOBS = cli_common._cron_jobs      # the fixture replaces it; some tests need the real one
@@ -304,6 +304,123 @@ class LinkToNothing(Fixture):
                     self.assertIn(why, text)
             self.assertEqual(sorted(self.root.rglob("*")), before, "a dry run makes no file")
             ledger.write_bytes(held)
+
+    def test_a_dry_run_goes_ahead_where_its_backup_does(self):
+        """Of what the dry run tries (#4132), a listed file cleaned up since is left out, an empty
+        ledger is a ledger, and one that is no regular file is not read: opening a FIFO waits."""
+        queue, ledger = self.state / "queue.json", config.host_path("ledger")
+        reading, good = backup_walk._open, self.root / "good.tar.gz"
+        backup.create(good)
+
+        def gone(source):
+            if Path(source) == queue:
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(source))
+            return reading(source)
+
+        def put(make):
+            ledger.rmdir() if ledger.is_dir() else ledger.unlink(missing_ok=True)
+            make()
+        for name, make in (("a file gone", lambda: None), ("an empty ledger", lambda: put(ledger.touch)),
+                           ("no ledger", lambda: put(lambda: None)),
+                           ("a FIFO", lambda: put(lambda: os.mkfifo(ledger))),
+                           ("a directory", lambda: put(ledger.mkdir))):
+            make()
+            with self.subTest(name), mock.patch.object(
+                    backup_walk, "_open", gone if name == "a file gone" else reading), \
+                    mock.patch.object(restore_checks, "open", self.no_fifo, create=True):
+                restore_checks.preview_backup()
+                out = self.root / f"{name}.tar.gz"
+                backup.create(out)
+                self.assertEqual(str(queue) in self.archived(out), name != "a file gone")
+
+    @staticmethod
+    def no_fifo(path, *args, **kw):
+        assert Path(path).is_file(), f"opened {path}, which is no regular file"
+        return open(path, *args, **kw)
+
+    def test_a_dry_run_is_refused_where_the_archive_cannot_be_put(self):
+        """#4152: a link to nothing was passed over, and the home above it can be written."""
+        good, place = self.root / "good.tar.gz", backup.backups_dir()
+        backup.create(good)
+        for name, make, why in (
+                ("a link to nothing", lambda: place.symlink_to(self.root / "no-disk"), "is its disk mounted?"),
+                ("a file", lambda: (place.unlink(), place.write_text("x")), f"cannot write in {place}"),
+                ("not to be written", lambda: (place.unlink(), place.mkdir(0o500)), f"cannot write in {place}")):
+            if name == "not to be written" and os.geteuid() == 0:
+                continue                                 # root may write anywhere
+            make()
+            for command, kw in ((cli.cmd_migrate, {}),
+                                (cli.cmd_restore, {"file": str(good), "force": True})):
+                for dry_run in (True, False):
+                    with self.subTest(name, command=command.__name__, dry_run=dry_run):
+                        code, text = self.run_cmd(command, dry_run=dry_run, **kw)
+                        self.assertEqual(code, 2, text)
+                        if dry_run:
+                            self.assertIn(why, text)
+
+    def test_a_dry_run_tries_the_files_only_the_undo_backup_takes(self):
+        """#4152: the kept state of a loop that no config names any more."""
+        good, queue = self.root / "good.tar.gz", self.state / "queue.json"
+        backup.create(good)
+        (config.config_dir() / "one.json").unlink()
+        reading = backup_walk._open
+
+        def unreadable(source):
+            if Path(source) == queue:
+                raise PermissionError(errno.EACCES, "Permission denied", str(source))
+            return reading(source)
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run), mock.patch.object(backup_walk, "_open", unreadable):
+                code, text = self.run_cmd(cli.cmd_restore, file=str(good), dry_run=dry_run, force=True)
+                self.assertEqual(code, 2, text)
+                self.assertIn(f"cannot read {queue}", text)
+
+    def with_tokens(self, **tokens):
+        loop_file = config.config_dir() / "one.json"
+        loop_file.write_text(json.dumps({**json.loads(loop_file.read_text()), "tokens": tokens}))
+
+    def test_a_token_path_under_the_users_home_and_one_that_is_not_there(self):
+        """#4136: ``~/`` is how the config's own example spells one; a missing one stops nothing."""
+        pat = self.state / "reviewer.pat"
+        pat.write_text("FAKE-SECRET")
+        pat.chmod(0o600)
+        with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+            self.with_tokens(reviewer=f"~/{pat.relative_to(self.root)}", fixer=str(self.state / "gone.pat"))
+            backup.create(self.root / "b.tar.gz")
+        self.assertNotIn(str(pat), self.archived(self.root / "b.tar.gz"))
+        self.assertIn(str(self.state / "queue.json"), self.archived(self.root / "b.tar.gz"))
+
+    def test_a_token_hermes_keeps_is_not_taken_for_a_file_of_that_name(self):
+        (self.state / "hermes").write_text("{}")
+        self.with_tokens(reviewer="hermes")
+        with contextlib.chdir(self.state):
+            backup.create(self.root / "b.tar.gz")
+        self.assertIn(str(self.state / "hermes"), self.archived(self.root / "b.tar.gz"))
+
+    def test_a_token_file_two_walks_meet_is_named_once(self):
+        loop_file, pat = config.config_dir() / "one.json", self.state / "in" / "reviewer.pat"
+        pat.parent.mkdir()
+        pat.write_text("FAKE-SECRET")
+        self.with_tokens(reviewer=str(pat))
+        (loop_file.parent / "two.json").write_text(json.dumps({
+            **json.loads(loop_file.read_text()), "id": "two", "repo": "owner/two",
+            "state_dir": str(pat.parent)}))
+        backup.create(self.root / "b.tar.gz")
+        self.assertEqual(backup.read_manifest(self.root / "b.tar.gz")["skipped"], [str(pat)])
+
+    def test_a_token_path_no_file_can_have_is_refused_in_words(self):
+        """An archive that lists one is refused by every restore (#4133), so none is written, and a
+        migrate that would take one first pauses nothing."""
+        for path in ("/a\0b", "/a\ud800b"):
+            self.with_tokens(reviewer=path)
+            for command, kw in ((cli.cmd_backup, {"out": None, "keep": None, "verify": None}),
+                                (cli.cmd_migrate, {"dry_run": True}), (cli.cmd_migrate, {"dry_run": False})):
+                with self.subTest(path=ascii(path), command=command.__name__, **kw):
+                    code, text = self.run_cmd(command, **kw)
+                    self.assertEqual((code, migrate.paused()), (2, None), text)
+                    self.assertIn("loop one: no file can have the token path it gives rev", text)
+                    self.assertIn(ascii(path), text)
+        self.assertEqual(list(backup.backups_dir().glob("*.tar.gz")), [])
 
     def test_a_loops_token_and_key_files_are_left_out_wherever_they_are(self):
         """#4136: the docs say no archive holds them, and one kept in a state directory was."""

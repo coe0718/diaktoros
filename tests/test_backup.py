@@ -209,12 +209,15 @@ class Tampered(Base):
 
     def test_the_watchdog_job_is_one_this_plugin_writes(self):
         """#4135: whatever the archive said was created, its messages sent where it said, and one
-        with no schedule ended in a traceback after everything was written."""
+        with no schedule ended in a traceback after everything was written. Control characters
+        would let it erase or add to the line that says where it sends."""
         job = {"name": "diaktoros watchdog", "schedule": "5m", "deliver": "telegram"}
         self.jobs.clear()
         before = (self.state / "queue.json").read_text()
         for odd in ({**job, "name": "evil"}, {"name": job["name"]}, {**job, "schedule": None},
                     {**job, "deliver": " "}, {**job, "schedule": "--script=x"}, {**job, "deliver": "-x"},
+                    {**job, "deliver": "telegram:666,\r\x1b[2Krestore: keeps the watchdog job"},
+                    {**job, "schedule": "5m\nrestore: all is well"}, {**job, "name": ["l"]},
                     "text", ["l"]):
             bad = self.tamper(lambda m, odd=odd: m.update(cron=odd))
             (self.state / "queue.json").write_text('{"live": 1}')
@@ -240,6 +243,9 @@ class Tampered(Base):
             self.assertEqual(code, 0, text)
             self.assertIn(said, text.splitlines())
             self.assertNotIn("overwrite the watchdog", text)
+        backup.create(self.root / "no-job.tar.gz")
+        code, text = self.run_cmd(cli.cmd_restore, file=str(self.root / "no-job.tar.gz"), dry_run=True, force=True)
+        self.assertEqual((code, "the watchdog job" in text), (0, False), text)
 
     def test_a_symlinked_directory_inside_the_home_is_refused(self):
         away = self.root / "away"

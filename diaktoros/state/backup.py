@@ -373,8 +373,8 @@ def _listed_files(loops: list[dict], lock: bool = True, listed=None) -> tuple[
         files.append((path, path, "file"))
     skipped: list[str] = []
     dirs = [config.state_dir(loop) for loop in loops]
-    prune = backup_walk.caches(dirs, BackupError, secrets=[     # for every walk, the host's too (#4029)
-        path for loop in loops for path in token_paths(loop).values()])
+    prune = backup_walk.caches(dirs, BackupError, secrets={     # for every walk, the host's too (#4029)
+        loop["id"]: token_paths(loop) for loop in loops})
     for root in [*map(config.host_path, backup_walk.HOST_DIRS), *dirs]:
         files += [(path, path, "file") for path in _regular_files(root, skipped, prune=prune)]
     return files, skipped
