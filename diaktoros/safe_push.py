@@ -53,6 +53,10 @@ class PushFailure(broker.BrokerDenied):
         super().__init__(f"Git ref update not confirmed ({outcome})")
 
 
+class _FetchFailed(broker.BrokerDenied):
+    """An isolated Git fetch failed before a write was attempted."""
+
+
 class PreWrite(broker.BrokerDenied):
     """A push that failed before its attempt began (#1763): nothing was written, so the caller
     withdraws the push intent and the run is not quarantined as one that may have written. Only
@@ -60,7 +64,8 @@ class PreWrite(broker.BrokerDenied):
     a read of the PR, the branch or the fixer's identity, a local Git step, a check in
     ``before_push``. A denial keeps its own text, so a public denial still reads as itself. ``transient`` (#1655): it failed on a
     read GitHub may answer later (``BrokerUnchecked`` with no answer, a 5xx or a rate limit, see
-    ``gh.transient_failure``) or on a timeout, so the same write is worth another attempt."""
+    ``gh.transient_failure``), a failed Git fetch, or a timeout, so the same write is worth
+    another attempt."""
 
     transient = False
 
@@ -70,7 +75,7 @@ class PreWrite(broker.BrokerDenied):
             return exc
         made = cls(str(exc) if isinstance(exc, broker.BrokerDenied)
                    else f"pre-write step failed ({type(exc).__name__})")
-        made.transient = (isinstance(exc, (TimeoutError, ConnectionError, subprocess.TimeoutExpired))
+        made.transient = (isinstance(exc, (_FetchFailed, TimeoutError, ConnectionError, subprocess.TimeoutExpired))
                           or isinstance(exc, broker.BrokerUnchecked)
                           and gh.transient_failure(str(exc)))
         return made
@@ -331,9 +336,15 @@ class _Isolated:
         return result.returncode, result.stdout
 
     def run(self, *args: str, input: bytes | None = None) -> bytes:
-        code, out = self.run_rc(*args, input=input)
-        if code:
-            raise broker.BrokerDenied("isolated Git transport rejected operation")
+        fetch = len(args) >= 3 and args[0] == "--git-dir" and args[2] == "fetch"
+        try:
+            code, out = self.run_rc(*args, input=input)
+            if code:
+                raise broker.BrokerDenied("isolated Git transport rejected operation")
+        except broker.BrokerDenied as exc:
+            if fetch:
+                raise _FetchFailed(str(exc)) from exc
+            raise
         return out.strip()
 
 

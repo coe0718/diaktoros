@@ -75,7 +75,8 @@ def _test_mentions(path: Path) -> set[str]:
 
 
 def _test_mentions_text(text: str) -> set[str]:
-    found = set(re.findall(r"\breview_loop\.(\w+)", text))
+    # Patch strings such as "diaktoros.gh.issue_comments_read" do not require an import.
+    found = set(re.findall(r"['\"]diaktoros\.(\w+)", text))
     # Parenthesized names run to the closing parenthesis, over lines; others to the line's end.
     # A comment after a name (the E402 ``noqa`` marker every import after a ``sys.path`` insert
     # carries) is not part of it (#1662).
@@ -89,15 +90,21 @@ def _test_mentions_text(text: str) -> set[str]:
     return found
 
 
+def _path_import(module: str) -> str:
+    """A module imported directly from a directory on sys.path, possibly with an alias."""
+    return rf"^\s*(?:from|import)\s+{re.escape(module)}\b"
+
+
 def _loads_script(text: str, script: str) -> bool:
     """Whether a test runs or imports a gate script or ``tools/`` module: by file name
     (``"watchdog.py"``) or as a module (``from scripts import watchdog``, ``scripts.watchdog``) —
     #378's lock broke tests that import it the second way — or from its own directory on the path
     (``from js_strip import ...``, #1973)."""
-    stem = re.escape(script[:-3] if script.endswith(".py") else script)
+    module = script.removesuffix(".py")
+    stem = re.escape(module)
     return bool(re.search(rf"\b{stem}\.py\b|\bscripts\.{stem}\b"
                           rf"|^\s*from scripts import [^\n]*\b{stem}\b"
-                          rf"|^\s*(?:from|import) {stem}\b", text, re.M))
+                          rf"|{_path_import(module)}", text, re.M))
 
 
 def _about(layer: set[str]):
@@ -168,6 +175,8 @@ def select(changed: list[str]) -> list[str]:
             if path.name.startswith("_") and path.suffix == ".py":
                 helpers.add(path.stem)
             harness = True
+        elif len(parts) == 2 and parts[0] == "tests" and path.suffix == ".py":
+            helpers.add(path.stem)
         elif path.suffix == ".md" or path.name in ("plugin.yaml", "README.md"):
             docs = True
     add(ALWAYS)
@@ -190,13 +199,14 @@ def select(changed: list[str]) -> list[str]:
     first, wide = layer_tests(layers[0]) if layers else ([], [])
     add(first)
     add(name for name in tests if any(_loads_script(texts[name], script) for script in scripts))
-    add(name for name in tests if any(re.search(rf"^\s*import {re.escape(helper)}\b", texts[name],
-                                                re.M) for helper in helpers))
+    imports = [re.compile(_path_import(helper), re.M) for helper in helpers]
+    consumers = [name for name in tests if any(pattern.search(texts[name]) for pattern in imports)]
+    add(consumers)
     if docs:
         add(DOC_TESTS)
     # The harness is suite-wide (the gates, the CLI, the docs' commands): right after the direct
     # dependents, before the wide transitive layers a budget may cut.
-    if harness or modules or scripts or docs:
+    if harness or modules or scripts or consumers or docs:
         add([HARNESS])
     add(wide)
     for layer in layers[1:]:

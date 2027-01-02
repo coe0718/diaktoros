@@ -178,7 +178,7 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
     (``newest_shadow_review``); left out, it is read here. ``steps`` is the step budget of a
     shadow prompted as the reviewer; left out, a review gets the reviewer seat's. ``seen``: as
     ``pr_facts.pr_record``'s. ``ci_seen``: as ``ci_sections``'s ``seen``.
-    ``first_look``: a corpus replay; no open findings."""
+    ``first_look``: a corpus replay; no recorded findings."""
     from .. import filing_match, fixer_notes, gate, gh, prompts
     seat = row['seat']
     seats = loop.get('seats') or {}
@@ -223,7 +223,7 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
             text += fixer_notes.section(row)     # #2789: a previous fix turn's note at this head
         text += ci_sections(loop, row, seat, ci_seen, shown.diff if shown is not None else '')
         if seat == 'reviewer':
-            text += reviewer_sections(loop, row)
+            text += reviewer_sections(loop, row, first_look)
         text += ruled_scope_section(loop, row, reviews)      # #2793
         text += filing_match.already_filed_section(loop, row)   # #2809: a seat that may file
         if shown is not None:
@@ -333,12 +333,12 @@ def ruled_scope_section(loop: dict, row, reviews) -> str:
     return ruled_scope.section(row['seat'], found) if found else ''
 
 
-def reviewer_sections(loop: dict, row) -> str:
+def reviewer_sections(loop: dict, row, first_look: bool = False) -> str:
     """What only a reviewer's prompt carries after the CI: the reproduction proof, a maintainer's
     reconsider, what a ruling accepted (#3956), and the findings answered since the reviewer last
     stated them (#703)."""
     return (reproduction_section(loop, row) + reconsider_section(loop, row)
-            + answered_findings_section(loop, row))
+            + ('' if first_look else answered_findings_section(loop, row)))
 
 
 def _pr_record_section(loop: dict, row, reviews, comments, seen, first_look=False) -> str:

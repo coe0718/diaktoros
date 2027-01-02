@@ -744,14 +744,16 @@ class OAuthResolution(OAuthBase):
             self.assertEqual(status, "warn")
             self.assertIn("agent.anthropic_message_convert.normalize_model_name", detail)
             self.assertIn("with a Kimi Code key", detail)
+            self.assertIn("Anthropic Messages API (with a Kimi Code key", detail)
             self.assertIn("LEGACY runtime model fallback-model", detail)
             self.assertNotIn("will be held", detail)
             self.assertIn("update Diaktoros", fix)
             bad_legacy = {**legacy, "upstream": "http://legacy.test/v1/chat/completions"}
-            status, detail, _ = self.described("kimi", bad_legacy)
+            status, detail, fix = self.described("kimi", bad_legacy)
             self.assertEqual(status, "warn")
             self.assertIn("LEGACY fallback cannot be used either", detail)
             self.assertIn("will be held", detail)
+            self.assertIn("correct the top-level model/upstream", fix)
 
     def test_a_moved_name_is_weighed_by_the_seat_that_needs_it(self):
         kimi = {"name": "Moon", "base_url": "https://api.kimi.com/coding", "api_key": "k-FAKE",

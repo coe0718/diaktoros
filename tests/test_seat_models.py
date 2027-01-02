@@ -946,6 +946,12 @@ class ProfileEndpointAgreement(Base):
                     self.assertIn(outcome, check.detail)
                     self.assertIn("selftest", check.fix)
 
+            bad_legacy = {**legacy, "upstream": "http://legacy.test/v1/chat/completions"}
+            check = self.doctor_check(bad_legacy)
+            self.assertEqual(check.status, doctor.UNKNOWN)
+            self.assertIn("LEGACY fallback cannot be used either", check.detail)
+            self.assertIn("correct the top-level model/upstream", check.fix)
+
     def test_an_undecided_endpoint_does_not_soften_or_invent_a_problem(self):
         """A usable URL is fine whether or not Hermes uses it, and a bad effort still holds."""
         for case, provider in self.drifted():

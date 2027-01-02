@@ -192,6 +192,30 @@ class LiveReview(unittest.TestCase):
             _, seen = self._run({"id": "c", "pr": 7, "findings": []}, [{"body": "x"}], loop)
         self.assertNotIn(LEAK, seen["kw"]["prompt"])
 
+    def test_prompt_carries_no_accepted_or_answered_finding(self):
+        import tempfile
+        from unittest import mock
+        from diaktoros import accepted_findings, finding_answers, findings, state
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = {**LOOP, "state_dir": tmp}
+            entry = findings.apply({}, "OLD", f"F1 [correctness]: a.py:1: {LEAK}\n", at=1.0,
+                                   review=10)
+            state.state_for(loop).findings_put(7, entry)
+            answer = {"at": 2.0, "stamp": "later", "who": "the fixer", "where": "the PR",
+                      "body": "F1 ANSWER-SECRET", "fixer": True}
+            for ruling in [("OLD", 2.0), None]:
+                with self.subTest(ruling=ruling), \
+                        mock.patch.object(accepted_findings, "_ruling", return_value=ruling), \
+                        mock.patch.object(finding_answers, "_read_answers", return_value=[answer]):
+                    settled = accepted_findings.settle(loop, 7, entry)
+                    section = (accepted_findings.section(settled)
+                               + finding_answers.section(loop, 7, settled))
+                    self.assertIn(LEAK, section)
+                    _, seen = self._run({"id": "c", "pr": 7, "findings": []},
+                                        [{"body": "x"}], loop)
+                    self.assertNotIn(LEAK, seen["kw"]["prompt"])
+                    self.assertNotIn("ANSWER-SECRET", seen["kw"]["prompt"])
+
     def test_a_case_at_an_earlier_head_is_refused_not_missed(self):
         # replay() must not turn it into an all-missed result.
         case = {"id": "c", "pr": 7, "head": "OLD", "findings": [{"id": "x", "pattern": "x"}]}

@@ -54,6 +54,31 @@ class Select(unittest.TestCase):
         self.assertNotIn("test_stats", helper)
         self.assertEqual(affected.select(["LICENSE"]), ["test_home_guard"])
 
+    def test_shared_release_fixture_consumers_run_before_the_harness(self):
+        order = affected.select(["tests/release_fixture.py"])
+        self.assertEqual(order[0], "test_home_guard")
+        self.assertIn("run_tests", order)
+        for consumer in ("test_release_command", "test_release_marks", "test_release_notes",
+                         "test_release_range"):
+            self.assertIn(consumer, order[:order.index("run_tests")])
+        self.assertNotIn("test_stats", order)
+
+    def test_imported_helpers_need_no_prefix_and_consumers_run_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = pathlib.Path(tmp)
+            (tests / "test_a.py").write_text("import fixture as fx\nfrom _helper import build\n")
+            (tests / "test_b.py").write_text("from fixture import sample as data\n")
+            (tests / "test_c.py").write_text("import fixtures\n")
+            with mock.patch.object(affected, "TESTS", tests):
+                self.assertEqual(affected.select(["tests/fixture.py"]),
+                                 ["test_home_guard", "test_a", "test_b", "run_tests"])
+                self.assertEqual(affected.select(["tests/_helper.py"]),
+                                 ["test_home_guard", "test_a", "run_tests"])
+                self.assertEqual(affected.select(["tests/test_b.py", "tests/_helper.py",
+                                                  "tests/fixture.py"]),
+                                 ["test_b", "test_home_guard", "test_a", "run_tests"])
+                self.assertEqual(affected.select(["tests/unused.py"]), ["test_home_guard"])
+
     def test_a_tools_module_runs_the_tests_that_import_it_1973(self):
         # The JS comment stripper moved out of tests/ (#1973): a change to it alone still runs
         # the guards and regression tests in test_desktop, which import it by name.
@@ -87,6 +112,25 @@ class Select(unittest.TestCase):
         self.assertIn("config", affected.dependents({"envnames"})[1])   # `from .. import envnames`
         self.assertIn("cli", affected.dependents({"config"})[1])        # importers of the package
         self.assertIn("config", affected._test_mentions_text("from diaktoros.config import x\n"))
+
+    def test_patch_target_alone_selects_a_direct_dependent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = pathlib.Path(tmp)
+            (tests / "test_a.py").write_text("mock.patch('diaktoros.gh.issue_comments_read')\n")
+            (tests / "test_b.py").write_text("mock.patch('other_diaktoros.gh.issue_comments_read')\n")
+            (tests / "test_c.py").write_text("# See diaktoros.gh.issue_comments_read for context.\n")
+            (tests / "test_d.py").write_text('patch("diaktoros.gh.pr")\n')
+            with mock.patch.multiple(affected, TESTS=tests, PACKAGE=tests / "diaktoros",
+                                     SCRIPTS=tests / "scripts"):
+                self.assertEqual(affected.select(["diaktoros/gh.py"]),
+                                 ["test_home_guard", "test_a", "test_d", "run_tests"])
+
+    def test_patch_targets_and_imports_in_one_file_3232(self):
+        text = ("from diaktoros import stats as s\n"
+                "patch('diaktoros.cli.operations._ledger_path')\n"
+                'mock.patch("diaktoros.gh.issue_comments_read")\n'
+                "# See diaktoros.broker for context.\n")
+        self.assertEqual(affected._test_mentions_text(text), {"stats", "cli", "gh"})
 
     def test_a_comment_after_an_imported_name_is_not_part_of_it_1662(self):
         # Every test import after a sys.path insert carries the E402 ``noqa`` marker; a name kept with its

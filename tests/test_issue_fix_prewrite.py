@@ -140,6 +140,15 @@ ISSUE = f"/repos/{REPO}/issues/12"
 
 
 class Transient(Refused):
+    def test_failed_git_fetch_withdraws_issue_fix_for_retry(self):
+        def failed_fetch(*args, **kwargs):
+            git = safe_push._Isolated(self.root, {}, "file")
+            git.run("--git-dir", "/nonexistent/objects.git", "fetch", "/nonexistent/remote")
+
+        safe_push._git_cas.side_effect = failed_fetch
+        self.open_pr()
+        self.assert_retried("isolated Git transport rejected operation")
+
     def test_a_rate_limited_identity_read_keeps_its_cause_and_is_retried(self):
         self.errors = {"/user": RATE_LIMIT}
         said = self.open_pr()

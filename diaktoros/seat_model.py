@@ -1115,19 +1115,20 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
                 f"set it to one of {', '.join(REASONING_EFFORTS)} in {config_file}", wire)
     detail += f" · reasoning {effort or 'Hermes default (unset)'}"
     if lacks:
-        reason = f"this Hermes lacks {lacks} ({wire['may_speak']})"
-        outcome = _describe_fallback(legacy, seat, reason, "")[1]
-        return ("warn", f"{detail}: if the turn goes over the Anthropic Messages API, {outcome}",
-                f"{DRIFT_FIX}; `hermes dk selftest` resolves the seat and settles it", wire)
+        reason = f"this Hermes lacks {lacks}"
+        fix = f"{DRIFT_FIX}; `hermes dk selftest` resolves the seat and settles it"
+        _, outcome, fix, _ = _describe_fallback(legacy, seat, reason, fix)
+        return ("warn", f"{detail}: if the turn goes over the Anthropic Messages API "
+                        f"({wire['may_speak']}), {outcome}", fix, wire)
     if not_asked:
         return ("warn", f"{detail} by doctor's own table, NOT by Hermes: {not_asked}",
                 "point source/venv in the runtime file at the Hermes install the turn runs "
                 "(then re-run doctor)", wire)
     if refused:
-        outcome = _describe_fallback(legacy, seat, refused, "")[1]
+        fix = f"{fix_url}, or run `hermes dk selftest`, which resolves the seat"
+        _, outcome, fix, _ = _describe_fallback(legacy, seat, refused, fix)
         return ("warn", f"{detail}: doctor could not tell whether this Hermes sends the turn to "
-                        f"model.base_url ({undecided}). If it does: {outcome}",
-                f"{fix_url}, or run `hermes dk selftest`, which resolves the seat", wire)
+                        f"model.base_url ({undecided}). If it does: {outcome}", fix, wire)
     return ("ok", detail + " (the configured model, not necessarily the one a turn "
                            "resolves; credential and resolved model checked by selftest)",
             "", wire)

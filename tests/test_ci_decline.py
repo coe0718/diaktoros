@@ -292,6 +292,34 @@ class ConflictDecline(Decline):
         self.assertEqual(self.person(), "")
         self.sweep("f" * 40).assert_called_once()
 
+    def test_failed_git_fetch_does_not_hand_conflict_to_a_person(self):
+        def failed_fetch(*args, **kwargs):
+            git = base.safe_push._Isolated(Path(tempfile.gettempdir()), {}, "file")
+            try:
+                git.run("--git-dir", "/nonexistent/objects.git", "fetch", "/nonexistent/remote")
+            except base.safe_push.broker.BrokerDenied as exc:
+                raise base.safe_push.PreWrite.of(exc) from exc
+
+        with mock.patch.object(base.safe_push, "push", side_effect=failed_fetch), \
+                self.serving() as server:
+            self.assertFalse(self.send(server, {"operation": "push",
+                                                "manifest": base.manifest()})["ok"])
+            self.assertFalse(self.decline(server, "needs-a-person", CONFLICT_WHY)["ok"])
+            self.assertFalse(server.completed)
+        self.assertEqual((self.fake.posts(), self.declines(), self.notices), ([], [], []))
+        self.assertEqual(self.person(), "")
+        self.sweep("f" * 40).assert_called_once()
+
+    def test_git_timeout_is_transient_only_for_fetch(self):
+        git = base.safe_push._Isolated(Path(tempfile.gettempdir()), {}, "file")
+        for command, transient in (("fetch", True), ("read-tree", False)):
+            with self.subTest(command=command), \
+                    mock.patch.object(base.safe_push.subprocess, "run",
+                                      side_effect=base.safe_push.subprocess.TimeoutExpired("git", 90)):
+                with self.assertRaises(base.safe_push.broker.BrokerDenied) as caught:
+                    git.run("--git-dir", "/nonexistent/objects.git", command, "arg")
+                self.assertEqual(base.safe_push.PreWrite.of(caught.exception).transient, transient)
+
     def test_a_denied_first_decline_spends_the_fallback_after_a_refused_push(self):
         # F2: the first decline reaches authorization and is denied; the fallback is spent.
         with mock.patch.object(base.safe_push, "push",

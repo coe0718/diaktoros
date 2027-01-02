@@ -265,6 +265,25 @@ class StateDirectoryThatCannotBeSynced(Fixture):
                     self.assertFalse(migrate._kept_path().exists())
         self.assertEqual(self.steps.call_count, 0)
 
+    def test_a_ctrl_c_once_the_marker_is_in_place_changes_no_pause_either(self):
+        """#4126: nothing has run yet, so there is nothing to finish."""
+        write = state_mod._atomic_write
+
+        def interrupted(path, data):
+            write(path, data)
+            raise KeyboardInterrupt
+        for run in (self.migrate, lambda: self.restore(force=True)):
+            for found in (None, INTERRUPTED):
+                with self.subTest(run=run, found=found):
+                    migrate.marker_path().unlink(missing_ok=True)
+                    if found:
+                        self.plant()
+                    with mock.patch.object(state_mod, "_atomic_write", interrupted), \
+                            self.assertRaises(KeyboardInterrupt):
+                        run()
+                    self.assertEqual(migrate.migrating(), found)
+                    self.assertFalse(migrate._kept_path().exists())
+
     def test_a_step_that_fails_still_keeps_the_pause(self):
         with mock.patch.object(cli.lifecycle, "_migrate", side_effect=OSError(5, "I/O error")), \
                 self.assertRaises(OSError):
