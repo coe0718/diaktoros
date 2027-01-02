@@ -27,6 +27,11 @@ env:
   # plugin says it runs on is what is tested.
   HERMES_PINNED: 064c0c9df2d1df27a813b5978bcd11fd757dcb2d
 
+# Read-only token for every job: nothing here pushes, comments or writes to the repository, and no
+# checkout keeps its credentials, the plugin repo's or the pinned Hermes one.
+permissions:
+  contents: read
+
 jobs:
   # The harness. The unit suite runs in the `unit` shards below (#850); this job keeps the
   # `tests (3.x)` names that loops already list in required_checks.
@@ -43,6 +48,8 @@ jobs:
         python: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -67,6 +74,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
@@ -113,6 +122,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
@@ -134,6 +145,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/jekyll-build-pages@v1
         with:
           source: ./
@@ -170,6 +183,8 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -211,9 +226,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           path: plugin
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           repository: NousResearch/hermes-agent
           ref: ${{ matrix.hermes == 'pinned' && env.HERMES_PINNED || 'main' }}
           path: hermes
@@ -264,9 +281,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           path: plugin
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           repository: NousResearch/hermes-agent
           ref: ${{ env.HERMES_PINNED }}
           path: hermes
@@ -302,8 +321,11 @@ jobs:
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04", "ubuntu-26.04"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           repository: NousResearch/hermes-agent
           ref: ${{ env.HERMES_PINNED }}
           path: hermes
@@ -396,8 +418,11 @@ jobs:
       UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           repository: NousResearch/hermes-agent
           ref: ${{ env.HERMES_PINNED }}
           path: hermes
