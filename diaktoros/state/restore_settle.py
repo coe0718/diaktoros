@@ -21,7 +21,7 @@ operator's word for it there (F5), as it does for a run with no PID.
 
 ``queued_but_finished`` is the one cross-file mismatch ``restore`` lists: a restored queue entry
 at a head the ledger already finished a run for. No other needs a check (#3173): a backup snapshots
-the ledger before it reads the files, so what a running turn writes meanwhile is in the files and
+the ledger before it lists or reads the files, so what a running turn writes meanwhile is in the files and
 not in the ledger, where that turn is still in flight, and is settled and named here.
 """
 from __future__ import annotations
