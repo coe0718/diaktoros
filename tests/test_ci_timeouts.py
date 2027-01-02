@@ -5,6 +5,7 @@ the block subset the reader walks fails closed (#2752)."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -45,6 +46,18 @@ class Timeouts(unittest.TestCase):
         self.assertEqual((len(passes), len(limits)), (2, 2))
         self.assertTrue(all(30 <= limit <= 60 for limit in limits), limits)
         self.assertGreaterEqual(whole, sum(limits) + 5)          # and the checkout and the installs
+
+    def test_the_vertical_tests_have_room_and_start_a_compiled_hermes(self):
+        # #4112: 10 to 14 minutes of a 15-minute limit, and stopped on a slow runner with its tests
+        # still passing. Half of that was Hermes, compiled again at each of hundreds of starts.
+        text = "\n".join(jobs(WORKFLOW.read_text())["verticals"])
+        self.assertGreaterEqual(int(re.search(r"(?m)^    timeout-minutes: (\d+)$", text)[1]), 25)
+        steps = text.split("\n      - ")[1:]
+        (compiled,) = [n for n, step in enumerate(steps) if "-m compileall" in step]
+        (ran,) = [n for n, step in enumerate(steps) if "leakguard.py -v ${{ matrix.modules }}" in step]
+        self.assertLess(compiled, ran)
+        self.assertIn('"$HERMES_AGENT_SOURCE/venv/bin/python"', steps[compiled], "for its version")
+        self.assertNotIn("if:", steps[compiled], "both parts start Hermes")
 
     def test_every_workflow_job_has_a_time_limit(self):
         # #1447: deploy-site.yml and prune-runs.yml had jobs with no limit, and only ci.yml was read.

@@ -45,7 +45,7 @@ class Package(unittest.TestCase):
         # own reach is checked by what it imports: writers in and outside state/, from the
         # plugin package, and never the backup itself.
         with mock.patch.object(backup.importlib, "import_module") as imported:
-            backup._load_writers()
+            backup._load_writers.__wrapped__()      # the scan itself: its answer is kept (#3607)
         calls = imported.call_args_list
         for name in (".state", ".observer", ".gate.decisions"):
             with self.subTest(name):

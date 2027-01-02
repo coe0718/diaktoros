@@ -37,7 +37,7 @@ import pathlib
 import stat
 import time
 
-from ..util import register_lock
+from ..util import make_dirs, register_lock
 
 SUFFIX = ".installing"
 LOCK = register_lock("install.lock")
@@ -150,7 +150,7 @@ def held(make_dir: bool = False):
     global _HELD
     if make_dir:
         try:
-            _dir().mkdir(parents=True, exist_ok=True)
+            make_dirs(_dir())
         except OSError as exc:
             raise Unusable(f"{_dir()} cannot be made ({exc.strerror or exc})") from None
     fd = _lock() if not _HELD and _dir().is_dir() else None

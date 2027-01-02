@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tarfile
 import tempfile
@@ -416,7 +417,7 @@ class LockFile(Fixture):
         empty, full = self.state / "state.lock", self.state / "sweep.lock"
         empty.touch()
         full.write_text("data")
-        self.assertIn(full.name, backup._LOCK_NAMES)
+        self.assertIn(full.name, backup._load_writers())
         out = self.root / "b.tar.gz"
         backup.create(out)
         self.assertIn(str(full), self.archived(out))
@@ -632,6 +633,82 @@ class UndoCoverage(Fixture):
                  self.assertRaises(backup.BackupError) as raised:
                 check()
             self.assertEqual(str(raised.exception), f"cannot read {stray}: Input/output error")
+
+
+
+class DirectoryThatCannotBeSynced(Fixture):
+    """Review of #4119, F1: a directory that may be written to and not read, or whose filesystem
+    syncs none. What is put there is there, and a backup or restore that works goes on working."""
+
+    @contextlib.contextmanager
+    def unsyncable(self, folder: Path, error: int):
+        """Opening ``folder`` to read (``EACCES``, as with mode 0300), or syncing it, fails."""
+        real_open, real_fsync, sync = os.open, os.fsync, mock.Mock()
+
+        def opened(path, flags, *a, **kw):
+            if error == errno.EACCES and flags & os.O_DIRECTORY and str(path) == str(folder):
+                raise OSError(error, os.strerror(error), str(path))
+            return real_open(path, flags, *a, **kw)
+
+        def fsync(fd):
+            if error != errno.EACCES and os.path.samestat(os.fstat(fd), os.stat(folder)):
+                raise OSError(error, os.strerror(error))
+            real_fsync(fd)
+        with mock.patch.object(os, "open", opened), mock.patch.object(os, "fsync", fsync), \
+                mock.patch.object(os, "sync", sync):
+            yield sync
+
+    def test_a_backup_there_is_written_and_the_whole_system_synced_for_it(self):
+        drop = self.root / "drop"
+        drop.mkdir()
+        for error in (errno.EACCES, errno.EINVAL):
+            for out in (drop / f"{error}.tar.gz", drop / f"new-{error}" / "b.tar.gz"):
+                with self.subTest(errno.errorcode[error], out=out), self.unsyncable(drop, error) as sync:
+                    code, text = self.run_cmd(cli.cmd_backup, out=str(out), keep=None, verify=None)
+                    self.assertEqual(code, 0, text)
+                    self.assertEqual(backup.verify(out)[1], [])
+                    sync.assert_called_once_with()
+
+    def test_a_restore_that_makes_a_directory_there_goes_through(self):
+        out = self.root / "b.tar.gz"
+        backup.create(out)
+        state = config.state_dir(config.load_id("one"))
+        shutil.rmtree(state)
+        with self.unsyncable(state.parent, errno.EACCES) as sync:
+            code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
+        self.assertEqual(code, 0, text)
+        self.assertTrue(state.is_dir() and sync.called)
+
+    def test_a_restore_whose_files_go_there_stops_before_its_rows_commit(self):
+        """Round 2, F3: later steps write there too, and their own sync fails: by then the rows
+        were the archive's, and no command it named ended the pause."""
+        from diaktoros.state import migrate
+        queue = config.state_dir(config.load_id("one")) / "queue.json"
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("CREATE TABLE late (x)")
+            con.execute("INSERT INTO late VALUES (1)")
+            con.commit()
+            out = self.root / "b.tar.gz"
+            backup.create(out)
+            con.execute("UPDATE late SET x = 2")
+            con.commit()
+            queue.write_text('{"live": 1}')
+            for folder in (migrate.marker_path().parent.parent, queue.parent):
+                with self.subTest(folder.name), self.unsyncable(folder, errno.EACCES):
+                    code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
+                    self.assertEqual(code, 2, text)
+                    self.assertEqual(con.execute("SELECT x FROM late").fetchall(), [(2,)], text)
+                    self.assertEqual(queue.read_text(), '{"live": 1}')
+                    with mock.patch.object(cli.lifecycle, "_migrate", return_value=0):
+                        code, text = self.run_cmd(cli.cmd_migrate, dry_run=False)
+                    self.assertEqual((code, migrate.paused()), (0, None), text)
+
+    def test_a_disk_that_fails_still_fails_the_backup(self):
+        drop = self.root / "drop"
+        drop.mkdir()
+        with self.unsyncable(drop, errno.EIO):
+            code, text = self.run_cmd(cli.cmd_backup, out=str(drop / "b.tar.gz"), keep=None, verify=None)
+        self.assertEqual((code, list(drop.iterdir())), (2, []), text)
 
 
 if __name__ == "__main__":

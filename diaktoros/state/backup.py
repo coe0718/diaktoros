@@ -15,7 +15,7 @@ private as ``NOT FINISHED``, but it does not refuse on them: the write goes ahea
 is printed with the final report.
 
 Writer scaffolding is deliberately left out too (#1060, #1694): the plugin's own lock files
-(an *empty* file directly in a state directory with a name a writer registered, ``_LOCK_NAMES``;
+(an *empty* file directly in a state directory with a name a writer registered, ``_load_writers``;
 a lock-named file holding data is archived) and in-progress temp files (``util.atomic_write``'s
 name shape *and* held open by their writer), so ``restore`` never writes them back. A listed file
 that is gone by the time it is read (a temp renamed into place, an ``artifacts/<n>/`` file
@@ -47,6 +47,7 @@ has to pass it to get a count other than ``DEFAULT_KEEP``. An output directory s
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import importlib
 import json
@@ -202,6 +203,12 @@ def prune(keep: int, protect: pathlib.Path | None = None) -> list[pathlib.Path]:
 # them, so ``_load_writers`` imports every module of the package whose source calls
 # ``register_lock(``: found by that call, not by a list here, so a new writer needs nothing else.
 # Exact names, not a ``*.lock`` pattern: a user's ``user.lock`` is state (#1060).
+#
+# Run when a file is first classified by its name (``_transient``), not when this module is
+# imported (#3607): it returns only once every writer is imported, so the set is whole before
+# it is first consulted, and the same for the rest of the process. A writer that does not import
+# stops that backup by name; the failure is not kept, and the next call tries again.
+@functools.cache
 def _load_writers() -> frozenset[str]:
     root = pathlib.Path(__file__).resolve().parents[1]   # the plugin, not this state/ package
     for path in sorted(root.rglob("*.py")):
@@ -211,11 +218,13 @@ def _load_writers() -> frozenset[str]:
         if parts[-1] == "__init__":
             parts = parts[:-1]
         if parts and parts != ("util",) and parts != ("state", "backup"):
-            importlib.import_module("." + ".".join(parts), __package__.rpartition(".")[0])
+            try:
+                importlib.import_module("." + ".".join(parts), __package__.rpartition(".")[0])
+            except Exception as exc:
+                raise BackupError(f"cannot tell which files are the plugin's own locks: "
+                                  f"{'.'.join(parts)} does not import ({type(exc).__name__}: "
+                                  f"{exc})") from exc
     return frozenset(util.LOCK_NAMES)
-
-
-_LOCK_NAMES = _load_writers()
 
 
 def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
@@ -224,7 +233,7 @@ def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
     Only what is known to be scaffolding, and only where the writers put it: directly in the
     directory they own (``root``), never below it (``artifacts/<n>/`` holds a loop's work product,
     which may legitimately contain any name):
-    - an *empty* file with one of the plugin's own lock names (``_LOCK_NAMES``): flock files never
+    - an *empty* file with one of the plugin's own lock names (``_load_writers``): flock files never
       hold data. Any other ``*.lock`` (``Cargo.lock``, ``user.lock``) is state and is kept;
     - a temp file a writer holds right now: a name of ``util.atomic_write``'s shape
       (``.<name>.<8 chars>.dktmp``) *and* an ``flock`` held on the file (``util.hold_temp``, taken
@@ -234,7 +243,7 @@ def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
     What is left out is never silent: ``_regular_files`` reports a temp and the manifest lists it."""
     if path.parent != root:
         return False
-    if path.name in _LOCK_NAMES:
+    if path.name in _load_writers():
         return not backup_walk.size(path, BackupError)   # empty, or gone since the listing
     return util.is_temp_name(path.name) and util.temp_in_use(path)
 
@@ -490,7 +499,7 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
         manifest = _manifest(loops, skipped, half_moved)
     ledger = run_supervisor.production_ledger()     # examined before an archive exists
     has_ledger = stat.S_ISREG(backup_walk.kind(ledger, BackupError, follow=True) or 0)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    util.make_dirs(out.parent)
     fd, out = _open_new(out, chosen)
     try:
         # ``closefd=False``: the lock is on ``fd`` and must outlive the stream (see ``using``).
@@ -510,6 +519,8 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
             info.size, info.mtime, info.mode = len(raw), int(time.time()), 0o600
             tar.addfile(info, io.BytesIO(raw))
         os.chmod(out, 0o600)           # still locked: no other run's prune can take it from here
+        os.fsync(fd)                   # whole on disk before a restore overwrites what it holds
+        util.sync_dir(out.parent)
     except BaseException:
         try:
             out.unlink(missing_ok=True)
@@ -617,7 +628,7 @@ def _stage(data, target: pathlib.Path) -> pathlib.Path:
     The file is new, 0600 and of an unpredictable name (``mkstemp``): nothing that was there, a
     planted symlink included, is written through or reused (#3536). Nothing live is touched: ``put_files`` swaps the staged
     files in only once every member has been read and written."""
-    target.parent.mkdir(parents=True, exist_ok=True)
+    util.make_dirs(target.parent)
     fd, name = tempfile.mkstemp(prefix=util.prefix_beside(target, "restore"), dir=target.parent)
     tmp = pathlib.Path(name)
     try:

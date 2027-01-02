@@ -475,21 +475,22 @@ def cmd_migrate(args) -> int:
     from ..state import migrate
     if args.dry_run:
         return _migrate(args)
-    try:
-        with migrate.hold() as left:
-            if left is not None and left.get("restore"):     # it would lift the pause (#3842)
-                migrate.keep_left(left)
-                print(f"cannot migrate: {migrate.half_restored(left)}")
-                return 2
-            if left is not None:
-                print(f"migrate: picking up — {migrate.describe(left)}")
-            code = _migrate(args, left)
-            if code == 2:                 # refused before any move: still paused (#2323)
-                migrate.keep_left(left)
-            return code
-    except migrate.MigrationBusy as exc:
-        print(f"cannot migrate: {exc}")
-        return 2
+    with contextlib.ExitStack() as held:
+        try:
+            left = held.enter_context(migrate.hold())
+        except (migrate.MigrationBusy, OSError) as exc:
+            print(f"cannot migrate: {exc}")
+            return 2
+        if left is not None and left.get("restore"):     # it would lift the pause (#3842)
+            migrate.keep_left(left)
+            print(f"cannot migrate: {migrate.half_restored(left)}")
+            return 2
+        if left is not None:
+            print(f"migrate: picking up — {migrate.describe(left)}")
+        code = _migrate(args, left)
+        if code == 2:                 # refused before any move: still paused (#2323)
+            migrate.keep_left(left)
+        return code
 
 
 def _migrate(args, left: dict | None = None) -> int:

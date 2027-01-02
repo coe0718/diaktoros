@@ -356,9 +356,10 @@ jobs:
   #
   # Two parts in parallel (#850), each with the same setup: `verticals` (the route, the worker,
   # the sandboxed turn and the contained agent, about 2.5 minutes of tests) keeps the name loops
-  # already require, and `verticals (seats)` runs the seat wire formats, the inference proxy and
-  # doctor's resolver agreement and the scoped .env resolution (#2374) (about 2), then the scripted
-  # cycle of tools/efficiency.py (#3489) (about 2.5). In one job they took 4.9 minutes, the slowest check.
+  # already require, and `verticals (seats)` runs the seat wire formats, the inference proxy,
+  # doctor's resolver agreement and the scoped .env resolution (#2374), then the scripted cycle of
+  # tools/efficiency.py (#3489). The seats part is the longer one: it took 10 to 14 minutes before
+  # Hermes was compiled once (#4112), and its limit leaves room for a slow runner.
   # A module added to the verticals goes in exactly one part's list.
   verticals:
     name: >-
@@ -366,7 +367,7 @@ jobs:
       matrix.os != 'ubuntu-24.04' && format(' · {0}', matrix.os) || '') }}
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os != 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -448,6 +449,12 @@ jobs:
           uv venv --python "$py" hermes/venv
           cd hermes && UV_PROJECT_ENVIRONMENT="$HERMES_AGENT_SOURCE/venv" uv sync --frozen --no-dev --extra anthropic
           test -x "$HERMES_AGENT_SOURCE/venv/bin/hermes"
+      # The tests start Hermes's Python hundreds of times with -B, which never saves compiled
+      # files, so each start compiled Hermes again: half of the time they took (#4112).
+      - name: Compile the pinned Hermes once
+        run: >-
+          "$HERMES_AGENT_SOURCE/venv/bin/python" -m compileall -q -j 0
+          -x '/(venv|node_modules)/' "$HERMES_AGENT_SOURCE"
       - uses: actions/cache/save@v6
         if: steps.uv-cache.outputs.cache-hit != 'true'
         with:

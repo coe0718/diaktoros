@@ -197,6 +197,32 @@ def atomic_write(path, data: str | bytes, *, mode: int = 0o600, permit=None,
                 os.unlink(temp)
 
 
+def sync_dir(folder) -> None:
+    """Return once the names in directory ``folder`` are on disk. One that this process may write
+    to and not read, or on a filesystem that syncs no directory, cannot be synced by itself: the
+    whole system is, then (``sync(2)``, which a Mac does not wait for), and nothing fails that
+    only wrote there."""
+    try:
+        fd = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EPERM, errno.EINVAL, errno.ENOTSUP):
+            raise
+        os.sync()
+
+
+def make_dirs(folder: Path) -> None:
+    """Make ``folder`` and its missing parents, each new name on disk when this returns: what is
+    put there is still to be found after a power loss (#4117)."""
+    if not folder.is_dir():
+        make_dirs(folder.parent)
+        folder.mkdir(exist_ok=True)
+        sync_dir(folder.parent)
+
+
 def rename_new(src, dst) -> None:
     """Rename ``src`` to ``dst`` only if nothing is there (``FileExistsError``), as one atomic step:
     ``os.rename`` replaces a file. ``OSError`` with ``ENOSYS``, ``EINVAL`` or ``ENOTSUP`` where

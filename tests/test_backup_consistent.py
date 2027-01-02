@@ -15,6 +15,7 @@ import io
 import json
 import os
 import shlex
+import re
 import sqlite3
 import sys
 import threading
@@ -628,6 +629,17 @@ class Settle(tb.Base):
                            timeout=60, env=bare, check=True)
         code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
         self.assertEqual((code, migrate.paused()), (1, None), text)       # 1: uncertain again
+
+    def test_only_an_uncertain_run_gets_a_command_in_the_refusal(self):
+        """#4118: one in flight is waited for, and a finished one has nothing to settle."""
+        real_ledger(self.db, [])
+        out = self.root / "b.tar.gz"
+        backup.create(out)
+        real_ledger(self.db, [(f"r-{state}", state, None) for state in (
+            "uncertain", "claimed", "running", "failed", "done")])
+        code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
+        self.assertEqual(code, 2, text)
+        self.assertEqual(re.findall(r"\br-\w+", text), ["r-uncertain"] * 2, text)  # line, command
 
     def test_the_printed_command_survives_a_ledger_path_a_shell_would_split(self):
         # Round 4, F5: the path was interpolated bare, so a space split it into arguments and a

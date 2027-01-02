@@ -39,7 +39,7 @@ from ..config import settings_form
 from .. import config, gh, state as state_mod
 from ..gate import shims as gate_shims
 from .. import envnames
-from ..util import register_lock
+from ..util import make_dirs, register_lock
 from ..util import atomic_write
 
 OLD_PLUGIN = "hermes-review-loop"
@@ -287,7 +287,7 @@ def hold(untouched: list[str] | None = None):
     ``untouched``: a restore's arguments, its archive first, which the marker has under that name
     until ``restoring``. A half-done restore that was left stays named beside it."""
     path = marker_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_dirs(path.parent)
     fd, owned = os.open(lock_path(), os.O_CREAT | os.O_RDWR, 0o600), False
     try:
         try:
@@ -307,7 +307,11 @@ def hold(untouched: list[str] | None = None):
                 atomic_write(kept, path.read_bytes())
         mine = {"pid": os.getpid(), "started": time.time(), "untouched": untouched,
                 "restore": (left or {}).get("restore")}
-        state_mod._atomic_write(path, mine)
+        try:
+            state_mod._atomic_write(path, mine)
+        except BaseException:              # it may be in place, and only not synced: nothing has
+            path.unlink(missing_ok=True) if left is None else keep_left(left)   # run, so neither
+            raise                          # does the pause start (#4123)
         yield left
         # Only a normal exit clears the marker (#766): an exception (KeyboardInterrupt too) may
         # come after a step committed, and migration has no global rollback, so the pause stays
