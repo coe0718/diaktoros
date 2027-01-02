@@ -27,7 +27,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
-from diaktoros import cli, one_shot_action, operator_commands  # noqa: E402
+from diaktoros import cli, config, findings, one_shot_action, operator_commands  # noqa: E402
+from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.gate import failures as gate_failures  # noqa: E402
 from diaktoros.run_supervisor import ledger_schema  # noqa: E402
 from diaktoros.state import backup, backup_pause, migrate, restore_settle  # noqa: E402
@@ -758,6 +759,29 @@ class Settle(tb.Base):
         self.assertIn("restore: mismatch — one's fixer queue holds #7 @ aaaaaaa, which run r-ok "
                       "already finished; check it before the queue starts it again", text)
         self.assertNotIn("#8 @", text)
+
+    def test_a_turn_that_ends_during_the_copy_is_in_flight_in_the_ledger_and_named(self):
+        """#3173: the ledger is snapshotted before the files are read. The other way round, this
+        turn's review would be finished in the ledger and its findings nowhere, without a word."""
+        loop = config.load_id("one")
+        st = state_mod.state_for(loop)
+        st.findings_put(3, {"findings": {}, "last_head": "b" * 40, "last_review": 1})
+        real_ledger(self.db, [("r-rev", "running", None)])
+        snapshot = backup._snapshot_ledger
+
+        def then_it_ends(*a):
+            snapshot(*a)
+            findings.record(loop, 7, "a" * 40, "F1 [correctness]: x.py:1: wrong\n", review=99)
+            with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+                con.execute("UPDATE runs SET state='succeeded'")
+        out = self.root / "b.tar.gz"
+        with mock.patch.object(backup, "_snapshot_ledger", then_it_ends):
+            backup.create(out)
+        self.wipe()
+        _code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
+        self.assertEqual(states(self.db)["r-rev"][0], "uncertain")
+        self.assertIn("restore: run r-rev for owner/one#7 (fixer) was in flight", text)
+        self.assertEqual(st.findings_get(7).get("last_review"), 99, "what it wrote is there")
 
     def test_the_archive_itself_is_left_as_taken(self):
         real_ledger(self.db, self.ROWS)

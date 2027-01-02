@@ -58,6 +58,8 @@ class Timeouts(unittest.TestCase):
         self.assertLess(compiled, ran)
         self.assertIn('"$HERMES_AGENT_SOURCE/venv/bin/python"', steps[compiled], "for its version")
         self.assertNotIn("if:", steps[compiled], "both parts start Hermes")
+        # #4125: compileall exits 0 for a path that is not there.
+        self.assertEqual(steps[compiled].split()[-1], '"$HERMES_AGENT_SOURCE"', "all of it")
 
     def test_every_workflow_job_has_a_time_limit(self):
         # #1447: deploy-site.yml and prune-runs.yml had jobs with no limit, and only ci.yml was read.

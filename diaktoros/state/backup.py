@@ -509,7 +509,7 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
                 tempfile.TemporaryDirectory() as scratch:
             if not chosen:
                 tar.addfile(tarfile.TarInfo(DEFAULT_MARK))   # provenance: first member, see prune
-            if has_ledger:
+            if has_ledger:             # before the files (#3173)
                 snap = pathlib.Path(scratch) / "ledger"
                 _snapshot_ledger(ledger, snap)
                 files.append((ledger, snap, "ledger"))
