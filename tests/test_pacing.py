@@ -122,11 +122,20 @@ class Store(unittest.TestCase):
 
     def test_an_unreadable_file_is_no_hold_never_a_stop(self):
         pacing.path().parent.mkdir(parents=True, exist_ok=True)
-        pacing.path().write_text("{not json")
-        self.assertIsNone(pacing.held("k"))
-        self.assertEqual(pacing.turns_today("w", "reviewer"), 0)
-        pacing.hold("k", time.time() + 60, "r")            # and it recovers on the next write
-        self.assertIsNotNone(pacing.held("k"))
+        for text in ("{not json",                          # torn
+                     "[" * 10000 + "]" * 10000,            # nested too deep to parse
+                     '{"holds":[1]}', '{"holds":"x"}',     # a section in another shape
+                     '{"turns":[1],"tokens":"x"}',
+                     '{"unavailable":[1],"provider_failures":"x"}'):
+            with self.subTest(text[:24]):
+                pacing.path().write_text(text)
+                self.assertIsNone(pacing.held("k"))
+                self.assertEqual(pacing.turns_today("w", "reviewer"), 0)
+                self.assertEqual(pacing.tokens_today("w", "reviewer"), 0)
+                self.assertFalse(pacing.clear_unavailable("k"))
+                pacing.hold("k", time.time() + 60, "r")    # and it recovers on the next write
+                self.assertIsNotNone(pacing.held("k"))
+                pacing.clear_holds({"k"})
 
 
 class ClosedAccountLines(unittest.TestCase):
