@@ -142,6 +142,27 @@ class Sequence(Claim):
         self.assertIsNotNone(self.claim(sup, fg.HEAD, [self.CR, approved]))
         self.assertEqual(sup.get("conflict")["state"], "claimed")
 
+    def test_escalated_head_does_not_queue_or_promise_a_fixer_merge(self):
+        """#3966: at an escalated head still awaiting a ruling, do not queue a conflict turn
+        that the claim would cancel, and tell the operator it waits for the ruling."""
+        from diaktoros import ruled_approval
+        self.set_push(True)
+        self.st.breach_set(7, {"head": fg.HEAD, "status": "adjudicating",
+                               "escalated": {"by": "operator"}})
+        with mock.patch.object(ruled_approval, "awaits_ruling", return_value=True) as awaits:
+            queued, notified = self.sweep(fg.HEAD, [self.CR])
+        awaits.assert_called_once()
+        queued.assert_not_called()
+        next_turn = notified.call_args.kwargs["next_turn"]
+        self.assertIn("escalated to adjudication", next_turn)
+        self.assertIn("waits for the ruling", next_turn)
+        self.assertNotIn("the fixer will try to merge", next_turn)
+
+        with mock.patch.object(ruled_approval, "awaits_ruling", return_value=False):
+            queued, notified = self.sweep(fg.HEAD, [self.CR])
+        queued.assert_called_once()
+        self.assertIn("the fixer will try to merge", notified.call_args.kwargs["next_turn"])
+
 
 for _name in [n for n in dir(Claim) if n.startswith("test_")]:
     setattr(Sequence, _name, None)       # Claim's own tests run once, in Claim

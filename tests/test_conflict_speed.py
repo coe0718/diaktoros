@@ -136,11 +136,12 @@ class WaitsForTheFix(Detection):
         (call,) = self.scan(spent).call_args_list
         self.assertEqual(call.kwargs["turn_key"].split(":")[-1], TIP)
 
-    def test_an_operator_escalation_at_the_head_does_not_hold_the_merge_either(self):
+    def test_an_operator_escalation_at_the_head_waits_for_its_ruling(self):
         marker = {"head": fg.HEAD, "status": "awaiting-adjudication", "rounds": 1,
                   "escalated": {"by": "operator", "why": "x"}}
         self.assertTrue(gate.escalated(marker, fg.HEAD))
-        self.scan([fg.verdict()], marker=marker).assert_called_once()
+        self.scan([fg.verdict()], marker=marker).assert_not_called()   # #3966: nothing queued
+        self.assertIn("waits for the ruling", self.conflict_notice())
 
     def test_unreadable_reviews_wait_for_a_later_sweep(self):
         self.scan(None).assert_not_called()       # gh.reviews answered None: unread

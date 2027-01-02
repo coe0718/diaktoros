@@ -214,6 +214,17 @@ def awaits_ruling(loop: dict, marker, number: int, head: str, read_reviews) -> b
     return latest is None or gh.review_state(latest) != "APPROVED"
 
 
+def ruled_verdict(loop: dict, marker, number: int, head: str) -> str:
+    """The verdict already ruled on this head's escalation (its own round, as ``awaits_ruling``
+    reads it), or ``""`` when it has none yet or the ruling can't be read."""
+    if not isinstance(marker, dict) or marker.get("status") != "adjudicating":
+        return ""
+    ruling = views.ruling_row(production_ledger(), loop["repo"], number) or {}
+    if (ruling.get("head"), ruling.get("turn_key")) != (head, f"breach:{marker.get('rounds')}"):
+        return ""
+    return str(ruling.get("verdict") or "")
+
+
 def unsettled(loop: dict, number: int, head: str, reviews: list, *, ruled: bool = True) -> str:
     """Why acting on an ACCEPT at ``head`` is not finished, or '' (#2364). ``base_merge`` waits on
     it: a merge moves the head, and the sweep acts only on a ruling at the current head.

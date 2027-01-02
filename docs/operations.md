@@ -1009,8 +1009,11 @@ failed, `hermes dk retry` re-arms it. Reviews that cannot be read wait for a lat
 approved or unreviewed head is merged at once. So is a PR at its verdict cap, since no fix is
 coming there.
 
-**It waits for a ruling.** At a head escalated to adjudication, a queued conflict turn is cancelled
-at its claim (`escalated to adjudication at this head`), and each later sweep re-arms it. It starts
+**It waits for a ruling.** At a head escalated to adjudication, the sweep queues no conflict turn
+until the ruling lets it go ahead; the notice says it waits for the ruling, or, once the
+ruling is in and does not release the turn, that merging the base is the operator's (after a
+`REJECT` that grants the fixer a round, that the fixer's turn is next). The claim still cancels
+(`escalated to adjudication at this head`) a turn queued before the escalation. It starts
 once the adjudicator's `ACCEPT` answers that escalation and the head is approved: by the adjudicator
 on the `ACCEPT`, or by the reviewer. It stays held with no ruling yet, after a `REJECT`, when the
 approval was dismissed or never posted, when the head was escalated again after the `ACCEPT`, or

@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_base_merge as tbm  # noqa: E402
 import test_fixer_gating as fg  # noqa: E402
 from diaktoros import base_merge, config, gate, gh, merge_only, state as state_mod  # noqa: E402
-from diaktoros import pr_hold, run_supervisor  # noqa: E402
+from diaktoros import pr_hold, run_supervisor, watch_conflicts  # noqa: E402
 from diaktoros.run_supervisor import CONFLICT_KEY, Supervisor, production_ledger, views  # noqa: E402
 
 RETIRED = "escalated to adjudication at this head"
@@ -240,6 +240,44 @@ class Behind(tbm.Base):
         with mock.patch.object(base_merge.TurnHold, "take", take):
             self.assertEqual(self.update(), "")
         self.assertEqual(self.remote_head(), self.head)
+
+
+class Sweep(Behind):
+    """The sweep's own queueing at an escalated head (``watch_conflicts._queue_turn``)."""
+
+    def queue(self, reviews):
+        self.reviews = reviews
+        with mock.patch.object(gh, "reviews", return_value=reviews), \
+                mock.patch.object(watch_conflicts.gate, "enqueue_isolated",
+                                  return_value="queued") as enqueue:
+            said = watch_conflicts._queue_turn(self.loop, self.st, 7, self.head, "c" * 40)
+        return said, enqueue
+
+    def test_an_accepted_approved_head_is_queued(self):
+        rule(tbm.REPO, self.head)
+        said, enqueue = self.queue(self.reviews)
+        enqueue.assert_called_once()
+        self.assertEqual(said, "")
+
+    def test_an_approval_the_retarget_filter_drops_queues_nothing(self):
+        rule(tbm.REPO, self.head)
+        stale = [self.reviews[0], {**self.reviews[1], "state": "DISMISSED"}]
+        said, enqueue = self.queue(stale)
+        enqueue.assert_not_called()
+        self.assertIn("ruling was ACCEPT", said)
+        self.assertIn("operator's", said)
+
+    def test_a_reject_is_named_and_the_merge_is_the_operators(self):
+        rule(tbm.REPO, self.head, "REJECT")
+        said, enqueue = self.queue(self.reviews)
+        enqueue.assert_not_called()
+        self.assertIn("ruling was REJECT", said)
+        self.assertNotIn("waits for the ruling", said)
+
+    def test_no_ruling_yet_waits_for_it(self):
+        said, enqueue = self.queue(self.reviews)
+        enqueue.assert_not_called()
+        self.assertIn("waits for the ruling", said)
 
 
 if __name__ == "__main__":
