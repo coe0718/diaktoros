@@ -2,7 +2,7 @@
 
 A backup holds new work off while it copies (``backup_pause.copying``), but a turn already
 running cannot be paused: its ledger row can say ``launching`` or ``running`` in an archive
-whose state files are a moment older or newer. After a restore nothing from that moment is
+whose state files are read after the ledger snapshot. After a restore nothing from that moment is
 running, and the row's lease and PID are no proof of it either (a PID may be reused). So
 ``restore`` settles the staged ledger before it is swapped in: a launched run becomes
 ``uncertain`` (it may have written to GitHub; it is checked there, never replayed, the same
@@ -20,7 +20,7 @@ launch intent (a claim snapshotted before its launch): ``restored`` lets ``recon
 operator's word for it there (F5), as it does for a run with no PID.
 
 ``queued_but_finished`` is the one cross-file mismatch ``restore`` lists: a restored queue entry
-at a head the ledger already finished a run for. A broader cross-check is #3173.
+at a head the ledger already finished a run for.
 """
 from __future__ import annotations
 
