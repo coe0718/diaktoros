@@ -225,7 +225,8 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
         if seat == 'reviewer':
             text += reviewer_sections(loop, row)
         text += ruled_scope_section(loop, row, reviews)      # #2793
-        text += filing_match.already_filed_section(loop, row)   # #2809: a seat that may file
+        if not first_look:
+            text += filing_match.already_filed_section(loop, row)   # #2809: a seat that may file
         if shown is not None:
             text += '\n\n' + shown.record
     if seat == 'adjudicator':
