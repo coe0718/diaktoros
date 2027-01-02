@@ -1335,6 +1335,65 @@ class ProviderExtras(Base):
                         "provider": provider}
                 self.assertEqual(seat_model._messages_drift(wire, url), told)
 
+    def test_ok_line_notes_unread_base_url_env_when_messages_names_are_missing(self):
+        # #4024: a *_BASE_URL in .env can put a built-in provider on the Messages wire; doctor
+        # does not read .env, so its ok line must note that variable when Messages names are gone.
+        lacks = ["agent.anthropic_message_convert.normalize_model_name"]
+        def describe(*, env_var="GLM_BASE_URL", missing=lacks, configured="", entry=None):
+            hermes = {"wire": "chat_completions", "honoured": configured}
+            if env_var:
+                hermes["base_url_env_var"] = env_var
+            if entry is not None:
+                hermes["entry"] = entry
+            wire = {"provider": "zai", "api_mode": "chat_completions", "base_url": "",
+                    "model": "glm-5", "configured": configured, "entry": entry, "hermes": hermes,
+                    "entry_hint": False, "not_asked": "", "lacks": list(missing),
+                    "facts": {"nous_anthropic_wire": ""}, "may_speak": ""}
+            return seat_model._describe_profile({}, wire, "zai", "builder", None)
+
+        status, detail, fix, _ = describe()
+        self.assertEqual((status, fix), ("ok", ""))
+        self.assertIn("GLM_BASE_URL in .env was not read", detail)
+        self.assertIn("agent.anthropic_message_convert.normalize_model_name", detail)
+
+        # No note when Hermes has all names, has no base_url_env_var, pins chat_completions,
+        # uses a named custom provider, or only lacks the Kimi-only attribution helper.
+        for label, kw in (("healthy", {"missing": []}),
+                          ("no env var", {"env_var": ""}),
+                          ("configured chat", {"configured": "chat_completions"}),
+                          ("named entry", {"entry": {"where": "providers.z", "url": "https://z.test/v1"}}),
+                          ("kimi-only name", {"missing": ["agent.anthropic_adapter._attribution_headers"]})):
+            with self.subTest(label):
+                status, detail, _, _ = describe(**kw)
+                self.assertEqual(status, "ok")
+                self.assertNotIn("was not read", detail)
+
+    def test_built_in_wire_reports_base_url_env_var(self):
+        # #4024: describe mode carries row.base_url_env_var so doctor can note unread *_BASE_URL.
+        import types
+        from diaktoros import seat_resolver
+        start = seat_resolver.RESOLVER.index("def built_in_wire(")
+        end = seat_resolver.RESOLVER.index("\n\ndef _hermes_facts(")
+        row = types.SimpleNamespace(auth_type="api_key", inference_base_url="https://api.z.ai/v1",
+                                    base_url_env_var="GLM_BASE_URL")
+        auth = types.SimpleNamespace(resolve_provider=lambda name: "zai",
+                                     PROVIDER_REGISTRY={"zai": row})
+        rp = types.SimpleNamespace(
+            _per_model_profile=lambda known: None,
+            _api_key_provider_api_mode=lambda *a, **k: "chat_completions",
+            _configured_api_mode=lambda known, block: "",
+        )
+        hermes_cli = types.ModuleType("hermes_cli")
+        hermes_cli.auth, hermes_cli.runtime_provider = auth, rp
+        ns = {"oauth_providers": {}, "sent_model": lambda m, p: m}
+        with mock.patch.dict("sys.modules", {"hermes_cli": hermes_cli,
+                                             "hermes_cli.auth": auth,
+                                             "hermes_cli.runtime_provider": rp}):
+            exec(seat_resolver.RESOLVER[start:end], ns)
+            facts = ns["built_in_wire"]("zai", {"default": "glm-5"}, "")
+        self.assertEqual(facts, {"wire": "chat_completions", "honoured": "",
+                                 "base_url_env_var": "GLM_BASE_URL"})
+
     def test_an_explicit_api_mode_beats_a_provider_or_host_match(self):
         # runtime_provider: a configured model.api_mode beats URL detection and the overlay's
         # transport (_configured_or_fallback_api_mode, _custom_runtime) ...

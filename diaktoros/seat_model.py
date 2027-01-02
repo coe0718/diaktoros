@@ -1128,9 +1128,16 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
         return ("warn", f"{detail}: doctor could not tell whether this Hermes sends the turn to "
                         f"model.base_url ({undecided}). If it does: {outcome}",
                 f"{fix_url}, or run `hermes dk selftest`, which resolves the seat", wire)
-    return ("ok", detail + " (the configured model, not necessarily the one a turn "
-                           "resolves; credential and resolved model checked by selftest)",
-            "", wire)
+    note = ("the configured model, not necessarily the one a turn resolves; "
+            "credential and resolved model checked by selftest")
+    base_url_env = "" if entry else str(hermes.get("base_url_env_var") or "")
+    overridden = bool(wire["configured"]) and wire["configured"] != "anthropic_messages"
+    env_lacks = (", ".join(name for name in wire["lacks"] if "._attribution_headers" not in name)
+                 if base_url_env and not overridden else "")
+    if env_lacks:
+        note += (f"; {base_url_env} in .env was not read, and if it puts this seat on the "
+                 f"Anthropic Messages API, this Hermes lacks {env_lacks}")
+    return ("ok", f"{detail} ({note})", "", wire)
 
 
 def _api_modes(answer: dict, hermes: dict | None, entry: dict | None) -> tuple[str, str]:

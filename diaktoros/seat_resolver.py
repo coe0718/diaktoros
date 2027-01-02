@@ -292,7 +292,11 @@ def built_in_wire(name, block, endpoint):
     wire = "by key" if rp._per_model_profile(known) is not None else rp._api_key_provider_api_mode(
         known, dict(block), "", endpoint or str(row.inference_base_url or ""), model,
         opencode_by_model=True)
-    return {"wire": wire or "", "honoured": rp._configured_api_mode(known, dict(block)) or ""}
+    facts = {"wire": wire or "", "honoured": rp._configured_api_mode(known, dict(block)) or ""}
+    base_url_env = str(getattr(row, "base_url_env_var", "") or "")
+    if base_url_env:
+        facts["base_url_env_var"] = base_url_env
+    return facts
 
 
 def _hermes_facts(requested, block):
