@@ -890,7 +890,7 @@ class Retention(Base):
         early by itself). Returns ``(thread, outcome, resume)``; the caller must call
         ``resume()`` and join. ``outcome`` gets ``path`` or ``error``."""
         reached, resume, outcome = threading.Event(), threading.Event(), {}
-        real, real_open = backup._add_files, tarfile.open
+        real, real_open = backup._snapshot_ledger, tarfile.open
         runner = {}
 
         def spy(*args, **kw):
@@ -899,12 +899,12 @@ class Retention(Base):
                 runner["tar"] = tar
             return tar
 
-        def pause(*args):
+        def pause(source, dest):
             if threading.get_ident() == runner["id"]:
                 runner["tar"].fileobj.flush()             # gzip sync flush, then the file's own
                 reached.set()
                 resume.wait(10)
-            return real(*args)
+            return real(source, dest)
 
         def run():
             runner["id"] = threading.get_ident()
@@ -913,7 +913,7 @@ class Retention(Base):
             except BaseException as exc:                  # noqa: BLE001  the test reads it
                 outcome["error"] = repr(exc)
         self.stamp = stamp
-        for patch in (mock.patch.object(backup, "_add_files", pause),
+        for patch in (mock.patch.object(backup, "_snapshot_ledger", pause),
                       mock.patch.object(tarfile, "open", spy)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -1048,7 +1048,7 @@ class Retention(Base):
         fds = lambda: len(os.listdir("/dev/fd"))    # noqa: E731  Linux and macOS
         before = fds()
         with contextlib.ExitStack() as using, \
-                mock.patch.object(backup, "_add_files", side_effect=sqlite3.Error("boom")):
+                mock.patch.object(backup, "_snapshot_ledger", side_effect=sqlite3.Error("boom")):
             with self.assertRaises(sqlite3.Error):
                 backup.create(keep=1, using=using)
             self.assertEqual(fds(), before)
@@ -1062,7 +1062,7 @@ class Retention(Base):
 
     def test_a_failed_backup_prunes_nothing(self):
         folder = self.old(*self.stamped(3))
-        with mock.patch.object(backup, "_add_files", side_effect=sqlite3.Error("boom")):
+        with mock.patch.object(backup, "_snapshot_ledger", side_effect=sqlite3.Error("boom")):
             code, text = self.run_cmd(cli.cmd_backup, out=None, keep=1)
         self.assertEqual(code, 2)
         self.assertEqual(self.names(folder), self.stamped(3))

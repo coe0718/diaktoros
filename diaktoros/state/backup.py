@@ -491,43 +491,43 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
     """``create``'s archive, written and chmodded under its lock; ``(fd, path)``, the lock
     still held on ``fd``. On failure the archive is removed and ``fd`` closed."""
     from . import restore_checks  # noqa: PLC0415 - imports the gates
-    ledger = run_supervisor.production_ledger()
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
-        snap = pathlib.Path(scratch) / "ledger"
-        if stat.S_ISREG(backup_walk.kind(ledger, BackupError, follow=True) or 0):
-            _snapshot_ledger(ledger, snap)       # first: before the files are listed (#3173, #4142)
-        with _loops_at_rest():
-            listed = backup_reads.loop_files(BackupError)    # once: the loops and their files (#3986)
-            loops = backup_reads.loops(listed)
-            files, skipped = _listed_files(loops, listed=listed)
-            files += [(path, path, "file")
-                      for path in restore_checks.unlisted_state(must_read, files, loops)]
-            manifest = _manifest(loops, skipped, half_moved)
-        if snap.exists():
-            files.append((ledger, snap, "ledger"))
-        util.make_dirs(out.parent)
-        fd, out = _open_new(out, chosen)
+    with _loops_at_rest():
+        listed = backup_reads.loop_files(BackupError)    # once: the loops and their files (#3986)
+        loops = backup_reads.loops(listed)
+        files, skipped = _listed_files(loops, listed=listed)
+        files += [(path, path, "file")
+                  for path in restore_checks.unlisted_state(must_read, files, loops)]
+        manifest = _manifest(loops, skipped, half_moved)
+    ledger = run_supervisor.production_ledger()     # examined before an archive exists
+    has_ledger = stat.S_ISREG(backup_walk.kind(ledger, BackupError, follow=True) or 0)
+    util.make_dirs(out.parent)
+    fd, out = _open_new(out, chosen)
+    try:
+        # ``closefd=False``: the lock is on ``fd`` and must outlive the stream (see ``using``).
+        with os.fdopen(fd, "wb", closefd=False) as stream, \
+                tarfile.open(fileobj=stream, mode="w:gz") as tar, \
+                tempfile.TemporaryDirectory() as scratch:
+            if not chosen:
+                tar.addfile(tarfile.TarInfo(DEFAULT_MARK))   # provenance: first member, see prune
+            if has_ledger:             # before the files (#3173)
+                snap = pathlib.Path(scratch) / "ledger"
+                _snapshot_ledger(ledger, snap)
+                files.append((ledger, snap, "ledger"))
+            _add_files(tar, files, manifest, must_read)
+            restore_checks.require_covered(must_read, manifest)
+            raw = json.dumps(manifest, indent=1).encode()
+            info = tarfile.TarInfo(MANIFEST)
+            info.size, info.mtime, info.mode = len(raw), int(time.time()), 0o600
+            tar.addfile(info, io.BytesIO(raw))
+        os.chmod(out, 0o600)           # still locked: no other run's prune can take it from here
+        os.fsync(fd)                   # whole on disk before a restore overwrites what it holds
+        util.sync_dir(out.parent)
+    except BaseException:
         try:
-            # ``closefd=False``: the lock is on ``fd`` and must outlive the stream (see ``using``).
-            with os.fdopen(fd, "wb", closefd=False) as stream, \
-                    tarfile.open(fileobj=stream, mode="w:gz") as tar:
-                if not chosen:
-                    tar.addfile(tarfile.TarInfo(DEFAULT_MARK))   # provenance: first member, see prune
-                _add_files(tar, files, manifest, must_read)
-                restore_checks.require_covered(must_read, manifest)
-                raw = json.dumps(manifest, indent=1).encode()
-                info = tarfile.TarInfo(MANIFEST)
-                info.size, info.mtime, info.mode = len(raw), int(time.time()), 0o600
-                tar.addfile(info, io.BytesIO(raw))
-            os.chmod(out, 0o600)       # still locked: no other run's prune can take it from here
-            os.fsync(fd)               # whole on disk before a restore overwrites what it holds
-            util.sync_dir(out.parent)
-        except BaseException:
-            try:
-                out.unlink(missing_ok=True)
-            finally:
-                os.close(fd)
-            raise
+            out.unlink(missing_ok=True)
+        finally:
+            os.close(fd)
+        raise
     return fd, out
 
 

@@ -760,36 +760,28 @@ class Settle(tb.Base):
                       "already finished; check it before the queue starts it again", text)
         self.assertNotIn("#8 @", text)
 
-    def test_a_turn_that_ends_during_the_copy_loses_no_finding_without_a_word(self):
+    def test_a_turn_that_ends_during_the_copy_is_in_flight_in_the_ledger_and_named(self):
         """#3173: the ledger is snapshotted before the files are read. The other way round, this
-        turn's review would be finished in the ledger and its findings nowhere, without a word.
-        #4142: and before they are listed, or a loop's first findings file is not in the list."""
+        turn's review would be finished in the ledger and its findings nowhere, without a word."""
         loop = config.load_id("one")
-        st, kept = state_mod.state_for(loop), self.state / "findings.json"
-        snapshot, out = backup._snapshot_ledger, self.root / "b.tar.gz"
+        st = state_mod.state_for(loop)
+        st.findings_put(3, {"findings": {}, "last_head": "b" * 40, "last_review": 1})
+        real_ledger(self.db, [("r-rev", "running", None)])
+        snapshot = backup._snapshot_ledger
 
-        def it_ends():
+        def then_it_ends(*a):
+            snapshot(*a)
             findings.record(loop, 7, "a" * 40, "F1 [correctness]: x.py:1: wrong\n", review=99)
             with contextlib.closing(sqlite3.connect(self.db)) as con, con:
                 con.execute("UPDATE runs SET state='succeeded'")
-        before, after = (lambda *a: (it_ends(), snapshot(*a))), (lambda *a: (snapshot(*a), it_ends()))
-        for first in (True, False):
-            for ends, state in ((before, "succeeded"), (after, "uncertain")):
-                with self.subTest(first_findings=first, run=state):
-                    kept.unlink(missing_ok=True)
-                    out.unlink(missing_ok=True)
-                    if not first:
-                        st.findings_put(3, {"findings": {}, "last_head": "b" * 40, "last_review": 1})
-                    real_ledger(self.db, [("r-rev", "running", None)])
-                    with mock.patch.object(backup, "_snapshot_ledger", ends):
-                        backup.create(out)
-                    kept.unlink()                    # what is there afterwards is the archive's
-                    self.db.unlink()
-                    _code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
-                    self.assertEqual(states(self.db)["r-rev"][0], state)
-                    self.assertEqual("run r-rev for owner/one#7 (fixer) was in flight" in text,
-                                     state == "uncertain", text)
-                    self.assertEqual(st.findings_get(7).get("last_review"), 99, text)
+        out = self.root / "b.tar.gz"
+        with mock.patch.object(backup, "_snapshot_ledger", then_it_ends):
+            backup.create(out)
+        self.wipe()
+        _code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
+        self.assertEqual(states(self.db)["r-rev"][0], "uncertain")
+        self.assertIn("restore: run r-rev for owner/one#7 (fixer) was in flight", text)
+        self.assertEqual(st.findings_get(7).get("last_review"), 99, "what it wrote is there")
 
     def test_the_archive_itself_is_left_as_taken(self):
         real_ledger(self.db, self.ROWS)

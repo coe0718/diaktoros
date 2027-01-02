@@ -50,17 +50,17 @@ class MigrateDuringTheWrite(tb.Base):
     def backup_with_migrate_inside(self, out: Path | None) -> tuple[int, str, int, str]:
         """Run ``hermes dk backup``; once it has listed its files, a whole ``hermes dk migrate``
         runs (start to finish) before the backup reads on. Returns both exit codes and outputs."""
-        real, ran = backup._add_files, {}
+        real, ran = backup._snapshot_ledger, {}
 
-        def racing(*args):
+        def racing(source, dest):
             if not ran:
                 with contextlib.redirect_stdout(io.StringIO()) as said:
                     ran["code"] = cli.cmd_migrate(argparse.Namespace(dry_run=False))
                 ran["text"] = said.getvalue()
-            return real(*args)
+            return real(source, dest)
 
         with contextlib.ExitStack() as stack:
-            for patch in (mock.patch.object(backup, "_add_files", racing),
+            for patch in (mock.patch.object(backup, "_snapshot_ledger", racing),
                           *self.migrate_patches()):
                 stack.enter_context(patch)
             code, text = self.run_cmd(cli.cmd_backup, out=str(out) if out else None, keep=10)
