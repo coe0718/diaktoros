@@ -509,6 +509,35 @@ class Settle(tb.Base):
             ("r-push", "running", 123.0), ("r-claim", "claimed", None),
             ("r-pend", "pending", None), ("r-done", "done", None)]
 
+    def test_first_findings_created_after_listing_does_not_silently_lose_a_finished_run(self):
+        from diaktoros import findings
+        real_ledger(self.db, [("r-review", "running", None)])
+        path = self.state / "findings.json"
+        self.assertFalse(path.exists())
+        real_list = backup._listed_files
+
+        def finish_after_listing(*args, **kwargs):
+            result = real_list(*args, **kwargs)
+            findings.record(tb.config.all_loops()[0], 7, "a" * 40, "F1: a.py:1: issue", review=99)
+            with sqlite3.connect(self.db) as con:
+                con.execute("UPDATE runs SET state='succeeded' WHERE id='r-review'")
+            return result
+
+        out = self.root / "b.tar.gz"
+        with mock.patch.object(backup, "_listed_files", side_effect=finish_after_listing):
+            backup.create(out)
+        self.wipe()
+        path.unlink()
+        _code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=False)
+        self.assertEqual(states(self.db)["r-review"][0], "uncertain")
+        self.assertIn("run r-review", text)
+
+    def test_an_archive_inside_a_state_directory_does_not_include_itself(self):
+        out = self.state / "backup.tar.gz"
+        backup.create(out)
+        paths = {entry["path"] for entry in backup.read_manifest(out)["files"]}
+        self.assertNotIn(str(out), paths)
+
     def test_restore_marks_the_runs_in_flight_uncertain_and_names_them(self):
         real_ledger(self.db, self.ROWS)
         out = self.root / "b.tar.gz"
@@ -747,7 +776,7 @@ class Settle(tb.Base):
         self.assertNotIn("in flight", text)
 
     def test_a_restored_queue_entry_the_ledger_already_finished_is_listed(self):
-        # F4: the one cross-file mismatch restore lists (the broader check is #3173).
+        # F4: the one cross-file mismatch restore lists.
         real_ledger(self.db, [("r-ok", "succeeded", None)])
         (self.state / "pending.json").write_text(json.dumps(
             {"fixer": {"owner/one#7": {"head": "a" * 40}, "owner/one#8": {"head": "b" * 40}}}))

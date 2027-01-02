@@ -490,13 +490,6 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
     """``create``'s archive, written and chmodded under its lock; ``(fd, path)``, the lock
     still held on ``fd``. On failure the archive is removed and ``fd`` closed."""
     from . import restore_checks  # noqa: PLC0415 - imports the gates
-    with _loops_at_rest():
-        listed = backup_reads.loop_files(BackupError)    # once: the loops and their files (#3986)
-        loops = backup_reads.loops(listed)
-        files, skipped = _listed_files(loops, listed=listed)
-        files += [(path, path, "file")
-                  for path in restore_checks.unlisted_state(must_read, files, loops)]
-        manifest = _manifest(loops, skipped, half_moved)
     ledger = run_supervisor.production_ledger()     # examined before an archive exists
     has_ledger = stat.S_ISREG(backup_walk.kind(ledger, BackupError, follow=True) or 0)
     util.make_dirs(out.parent)
@@ -511,6 +504,18 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
             if has_ledger:
                 snap = pathlib.Path(scratch) / "ledger"
                 _snapshot_ledger(ledger, snap)
+            # A run completed in the snapshot must have written its state before the listing,
+            # including files created for the first time by that run.
+            with _loops_at_rest():
+                listed = backup_reads.loop_files(BackupError)
+                loops = backup_reads.loops(listed)
+                files, skipped = _listed_files(loops, listed=listed)
+                files += [(path, path, "file")
+                          for path in restore_checks.unlisted_state(must_read, files, loops)]
+                # The archive now exists during the walk; never include it in itself.
+                files = [entry for entry in files if _path_key(entry[0]) != _path_key(out)]
+                manifest = _manifest(loops, skipped, half_moved)
+            if has_ledger:
                 files.append((ledger, snap, "ledger"))
             _add_files(tar, files, manifest, must_read)
             restore_checks.require_covered(must_read, manifest)
