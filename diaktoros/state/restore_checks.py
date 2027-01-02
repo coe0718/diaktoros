@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import pathlib
 import shlex
+import stat
 import tarfile
 
 from .. import config, route_intent, routes, run_supervisor
@@ -314,7 +315,31 @@ def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:
         else:
             problems += [f"route {name}: {why}"
                          for why in route_problems(entry, live.get(name), claims.get(name, []))]
-    return problems
+    return problems + _job_problems(manifest.get("cron"))
+
+
+def _job_problems(job) -> list[str]:
+    """Why an archive's watchdog job is not one a backup writes (#4135), or []. Its destination
+    cannot be checked against anything here: ``watchdog_line`` says where it sends."""
+    from ..cli.common import SHARED_JOB_NAMES  # noqa: PLC0415 - heavy module
+    if not job or isinstance(job, dict) and all(      # printable: the line shows all of it
+            isinstance(job.get(key), str) and job[key].strip() and job[key].isprintable()
+            and not job[key].startswith("-") for key in ("name", "schedule", "deliver")) \
+            and job["name"] in SHARED_JOB_NAMES:
+        return []
+    return ["the watchdog job: not one this plugin writes (its name, a schedule and where it sends)"]
+
+
+def watchdog_line(manifest: dict) -> list[str]:
+    """What a dry run says of the archive's watchdog job (#4135), once ``unsafe`` passed it."""
+    from . import backup, backup_reads
+    job = manifest.get("cron")
+    if not job:
+        return []
+    if backup_reads.watchdog_job(backup.BackupError):
+        return ["restore: keeps the watchdog job this host has"]
+    return [f"restore: creates the watchdog job {job['name']!r} ({job['schedule']}), which sends its "
+            f"messages to {job['deliver']}: the archive says so, so check it"]
 
 
 def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
@@ -363,14 +388,40 @@ def require_covered(writes, manifest: dict) -> None:
 
 def preview_backup() -> tuple[list, list[dict]]:
     """What a backup made now would list, and the loops, for a dry run that says one comes first
-    (#4054): raises what that backup would be refused for, and writes nothing."""
+    (#4054): raises what that backup would be refused for, and writes nothing. Each listed file,
+    the ledger and the place for the archive are tried too (#4132)."""
     from . import backup, backup_reads, backup_walk
     files = backup_reads.loop_files(backup.BackupError)
     loops = backup_reads.loops(files)
     listed, skipped = backup._listed_files(loops, lock=False, listed=files)
     backup._manifest(loops, skipped, None)               # the route registry and the job store
-    backup_walk.kind(run_supervisor.production_ledger(), backup.BackupError, follow=True)
+    _try_each(entry[1] for entry in listed if not isinstance(entry[1], bytes))
+    ledger = run_supervisor.production_ledger()
+    if stat.S_ISREG(backup_walk.kind(ledger, backup.BackupError, follow=True) or 0):   # as there
+        try:                       # its first bytes: SQLite would make files beside it
+            with open(ledger, "rb") as handle:
+                if handle.read(16) not in (b"", b"SQLite format 3\0"):
+                    raise OSError("it is not SQLite")
+        except OSError as exc:
+            raise backup.BackupError(f"cannot read the run ledger {ledger}: {exc}") from exc
+    place = backup.backups_dir()
+    place = next(folder for folder in (place, *place.parents)
+                 if backup_walk.kind(folder, backup.BackupError, follow=True) is not None)
+    if not os.access(place, os.W_OK | os.X_OK):
+        raise backup.BackupError(f"cannot write in {place}")
     return listed, loops
+
+
+def _try_each(sources) -> None:
+    """Open and close each file, as the backup would to read it; raises what it would."""
+    from . import backup, backup_walk
+    for source in sources:
+        try:
+            os.close(backup_walk._open(source))
+        except FileNotFoundError:
+            pass                                         # cleaned up since: left out, as there
+        except OSError as exc:
+            raise backup.BackupError(f"cannot read {source}: {exc}") from exc
 
 
 def preview_covered(manifest: dict) -> None:
@@ -379,7 +430,9 @@ def preview_covered(manifest: dict) -> None:
     nothing."""
     writes = [entry["path"] for entry in manifest["files"]]
     listed, loops = preview_backup()
-    held = [entry[0] for entry in listed] + unlisted_state(writes, listed, loops)
+    more = unlisted_state(writes, listed, loops)
+    _try_each(more)
+    held = [entry[0] for entry in listed] + more
     require_covered(writes, {"files": [{"path": path} for path in
                                        [*held, run_supervisor.production_ledger()]]})
 

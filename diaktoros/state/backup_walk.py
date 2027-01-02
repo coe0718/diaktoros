@@ -8,6 +8,7 @@ archive without a word, and the archive verified (#3538). Here the same question
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import pathlib
@@ -43,16 +44,20 @@ def host_files(error) -> list[pathlib.Path]:
 
 def plain_paths(manifest: dict) -> bool:
     """Whether each file ``manifest`` lists has a member and an absolute path with no ``..`` in it,
-    and each of them and of its state directories is a name that a file can have."""
+    and each of them, of its state directories and of its token paths is a name that a file can
+    have: a restore asks about all three (#4133)."""
     for entry in manifest["files"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) \
                 or not isinstance(entry.get("member"), str) \
                 or not pathlib.PurePath(entry["path"]).is_absolute() \
                 or ".." in pathlib.PurePath(entry["path"]).parts or not nameable(entry["path"]):
             return False
-    folders = manifest.get("state_dirs")
-    return not isinstance(folders, list) or all(nameable(folder) for folder in folders
-                                                if isinstance(folder, str))
+    folders, tokens = manifest.get("state_dirs") or [], manifest.get("tokens") or {}
+    if not isinstance(folders, list) or not isinstance(tokens, dict) \
+            or not all(isinstance(held, dict) for held in tokens.values()):
+        return False
+    return all(isinstance(path, str) and nameable(path)
+               for path in [*folders, *(path for held in tokens.values() for path in held.values())])
 
 
 def nameable(path: str) -> bool:
@@ -143,11 +148,28 @@ _roots: dict[pathlib.Path, tuple[int, int]] = {}
 
 class Pruned(set):
     """``caches``' answer: the cache directories, and in ``roots`` the state directories asked
-    about, each as device and inode."""
+    about; in ``secrets`` the loops' token and key files. Each as device and inode."""
     roots: frozenset = frozenset()
+    secrets: frozenset = frozenset()
 
 
-def caches(state_dirs, error, wanted=()) -> Pruned:
+def _secrets(held: dict, error) -> frozenset:
+    """What the credential files in ``held`` (each loop's ``backup.token_paths``) are, each as its
+    device and inode, so a walk knows one under any name (#4136). A path that no file can have
+    raises ``error``: an archive that lists it is one no restore takes (``plain_paths``)."""
+    found = set()
+    for loop, login, path in ((loop, *token) for loop, tokens in held.items() for token in tokens.items()):
+        if not nameable(path):
+            raise error(f"loop {loop}: no file can have the token path it gives {login}, "
+                        f"{ascii(path)}; correct it in the loop file")
+        path = os.path.expanduser(path)
+        with contextlib.suppress(OSError):          # not there: nothing to leave out
+            if os.path.isabs(path):                 # else Hermes keeps it, not a file
+                found.add(_same(path))
+    return frozenset(found)
+
+
+def caches(state_dirs, error, wanted=(), secrets=None) -> Pruned:
     """What the cache directories of these loop state directories are, each as its device and
     inode: ``hostdirs.CACHE_DIRS`` directly in one. By what it is, not by how it is spelled or
     where a walk meets it: one loop's state directory inside another's, or two loops sharing one,
@@ -156,7 +178,8 @@ def caches(state_dirs, error, wanted=()) -> Pruned:
 
     Nor, for this call, is one with a ``wanted`` path below it (told by real path, whichever
     name reaches it): the undo backup of a restore takes the files that restore overwrites, and
-    a restore writes whatever its archive holds, in a cache directory or not."""
+    a restore writes whatever its archive holds, in a cache directory or not. ``secrets``: each
+    loop's credential files (``_secrets``), which no walk takes either."""
     found, above, roots = Pruned(), set(), set()
     for folder in {os.path.dirname(want) for want in wanted}:
         folder = os.path.realpath(folder)
@@ -181,7 +204,7 @@ def caches(state_dirs, error, wanted=()) -> Pruned:
             if not stat.S_ISREG(seen.st_mode):
                 if os.path.realpath(path) not in above:
                     found.add((seen.st_dev, seen.st_ino))
-    found.roots = frozenset(roots)
+    found.roots, found.secrets = frozenset(roots), _secrets(secrets or {}, error)
     return found
 
 
@@ -239,7 +262,10 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
                 except OSError as exc:
                     raise error(f"cannot read {folder / name}: {exc.strerror or exc}") from exc
                 mode = seen.st_mode
-                if (seen.st_dev, seen.st_ino) in prune:
+                if (seen.st_dev, seen.st_ino) in getattr(prune, "secrets", ()):
+                    if pruned is not None and str(folder / name) not in pruned:
+                        pruned.append(str(folder / name))
+                elif (seen.st_dev, seen.st_ino) in prune:
                     if pruned is not None and f"{folder / name}/" not in pruned:
                         pruned.append(f"{folder / name}/")
                 elif stat.S_ISDIR(mode):

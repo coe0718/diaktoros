@@ -188,6 +188,65 @@ class Tampered(Base):
                         self.assertEqual("manifest names an unsafe path" in text, not good, text)
                 (self.root / "good.tar.gz").unlink()
 
+    def test_a_manifest_a_restore_cannot_use_is_not_called_good(self):
+        """#4133: ``--verify`` said ok, and the restore refused it with Python's own words. #4134:
+        and an entry needs a member, and a path that is absolute."""
+        queue = str(self.state / "queue.json")
+        for change in ({"tokens": {"one": {"x": "/a\0b"}}}, {"tokens": {"one": {"x": "/a\ud800b"}}},
+                       {"tokens": {"one": ["/a"]}}, {"tokens": ["/a"]}, {"tokens": {"one": {"x": 1}}},
+                       {"state_dirs": {"/a": 1}}, {"state_dirs": [1, None]}, {"state_dirs": 7},
+                       {"files": [{"path": queue, "kind": "file"}]},
+                       {"files": [{"path": "x/y", "member": "files/0", "kind": "file"}]},
+                       {"files": [{"path": queue + "/../q", "member": "files/0", "kind": "file"}]}):
+            bad = self.tamper(lambda m, change=change: m.update(change))
+            for command, kw in ((cli.cmd_backup, {"out": None, "verify": str(bad)}),
+                                (cli.cmd_restore, {"file": str(bad), "dry_run": True, "force": True})):
+                with self.subTest(change=ascii(change), command=command.__name__):
+                    code, text = self.run_cmd(command, **kw)
+                    self.assertEqual(code, 2, text)
+                    self.assertIn("manifest names an unsafe path", text)
+            (self.root / "good.tar.gz").unlink()
+
+    def test_the_watchdog_job_is_one_this_plugin_writes(self):
+        """#4135: whatever the archive said was created, its messages sent where it said, and one
+        with no schedule ended in a traceback after everything was written. Control characters
+        would let it erase or add to the line that says where it sends."""
+        job = {"name": "diaktoros watchdog", "schedule": "5m", "deliver": "telegram"}
+        self.jobs.clear()
+        before = (self.state / "queue.json").read_text()
+        for odd in ({**job, "name": "evil"}, {"name": job["name"]}, {**job, "schedule": None},
+                    {**job, "deliver": " "}, {**job, "schedule": "--script=x"}, {**job, "deliver": "-x"},
+                    {**job, "deliver": "telegram:666,\r\x1b[2Krestore: keeps the watchdog job"},
+                    {**job, "schedule": "5m\nrestore: all is well"}, {**job, "name": ["l"]},
+                    "text", ["l"]):
+            bad = self.tamper(lambda m, odd=odd: m.update(cron=odd))
+            (self.state / "queue.json").write_text('{"live": 1}')
+            for dry_run in (True, False):
+                with self.subTest(job=odd, dry_run=dry_run):
+                    code, text = self.run_cmd(cli.cmd_restore, file=str(bad), dry_run=dry_run, force=True)
+                    self.assertEqual((code, migrate.paused(), self.jobs), (2, None, []), text)
+                    self.assertIn("REFUSED — the watchdog job: not one this plugin writes", text)
+                    self.assertEqual((self.state / "queue.json").read_text(), '{"live": 1}')
+            (self.state / "queue.json").write_text(before)
+            (self.root / "good.tar.gz").unlink()
+
+    def test_a_dry_run_says_what_becomes_of_the_watchdog_job(self):
+        """#4135: it said nothing of one it would create, and called one it keeps overwritten."""
+        job = {"name": "diaktoros watchdog", "schedule": "5m", "deliver": "telegram:42"}
+        archive = self.tamper(lambda m: m.update(cron=job))
+        for live, said in ((True, "restore: keeps the watchdog job this host has"),
+                           (False, "restore: creates the watchdog job 'diaktoros watchdog' (5m), which "
+                                   "sends its messages to telegram:42: the archive says so, so check it")):
+            if not live:
+                self.jobs.clear()
+            code, text = self.run_cmd(cli.cmd_restore, file=str(archive), dry_run=True, force=True)
+            self.assertEqual(code, 0, text)
+            self.assertIn(said, text.splitlines())
+            self.assertNotIn("overwrite the watchdog", text)
+        backup.create(self.root / "no-job.tar.gz")
+        code, text = self.run_cmd(cli.cmd_restore, file=str(self.root / "no-job.tar.gz"), dry_run=True, force=True)
+        self.assertEqual((code, "the watchdog job" in text), (0, False), text)
+
     def test_a_symlinked_directory_inside_the_home_is_refused(self):
         away = self.root / "away"
         away.mkdir()

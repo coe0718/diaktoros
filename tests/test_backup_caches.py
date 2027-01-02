@@ -83,7 +83,7 @@ class Backup(Fixture):
         self.assertEqual(code, 0, out)
         names = ", ".join(f"{self.state / name}/" for name in sorted(hostdirs.CACHE_DIRS))
         self.assertIn(f"\nleft out (3 cache directories the host builds again): {names}\n", out)
-        self.assertIn("\nleft out (1 file(s): a writer's in-progress temp files, or files "
+        self.assertIn("\nleft out (1 file(s): a writer's in-progress temp files, token and key files, or files "
                       "removed while the backup ran): ", out)
         shutil.rmtree(self.state / "deps")
         shutil.rmtree(self.state / "ci-cache")
