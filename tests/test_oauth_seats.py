@@ -679,25 +679,35 @@ class OAuthResolution(OAuthBase):
                                                        "provider": "anthropic"})
         names = messages_names()
         self.assertGreaterEqual(len(names), 8)
+        oauth_only = {"_OAUTH_ONLY_BETAS", "_get_claude_code_version"}
+        branch_only = oauth_only | {"_auth_style"}
         for module, name in names:
             with self.subTest(name), self.without(module, name):
-                refused = []
-                for key in ("sk-ant-oat01-FAKE-SUBSCRIPTION", "sk-ant-api03-FAKE-CONSOLE-KEY"):
+                refused = {}
+                for label, key in (("oauth", "sk-ant-oat01-FAKE-SUBSCRIPTION"),
+                                   ("api_key", "sk-ant-api03-FAKE-CONSOLE-KEY")):
                     (path / ".env").write_text(f"ANTHROPIC_TOKEN={key}\n")
                     try:
                         self.seat("claude")
                     except seat_model.SeatModelError as exc:
-                        refused.append(str(exc))
+                        refused[label] = str(exc)
                 status, detail, fix = self.described("claude")
                 if name == "_attribution_headers":       # only a Kimi turn is built from it
-                    self.assertEqual((refused, status), ([], "ok"))
+                    self.assertEqual((refused, status), ({}, "ok"))
                     continue
-                self.assertTrue(refused)
+                if name in oauth_only:
+                    self.assertEqual(set(refused), {"oauth"})
+                elif name == "_auth_style":
+                    self.assertEqual(set(refused), {"api_key"})
+                else:
+                    self.assertEqual(set(refused), {"oauth", "api_key"})
                 self.assertEqual(status, "fail")
-                for said in (*refused, detail):
+                expected_holding = "may be held" if name in branch_only else "will be held"
+                self.assertIn(expected_holding, detail)
+                for said in (*refused.values(), detail):
                     self.assertIn(f"{module}.{name}", said)
                     self.assertNotIn("FAKE-", said)
-                for said in (*refused, fix):
+                for said in (*refused.values(), fix):
                     self.assertIn("update Diaktoros", said)
         self.assertEqual(self.described("claude")[0], "ok")
 
@@ -705,12 +715,17 @@ class OAuthResolution(OAuthBase):
         # Review of #4008, F1: the key decides a built-in Kimi seat's wire, and doctor reads none.
         path = tsm.write_profile(self.home, "kimi", {"default": "kimi-k2.6", "provider": "kimi-coding"})
         env, spoken = path / ".env", 0
+        oauth_only = {"_OAUTH_ONLY_BETAS", "_get_claude_code_version"}
         env.write_text("KIMI_API_KEY=sk-kimi-FAKE\n")
         self.assertEqual(self.seat("kimi").api_mode, "anthropic_messages")
         self.assertEqual(self.described("kimi")[0], "ok")
         for module, name in messages_names():
             with self.subTest(name), self.without(module, name):
                 status, detail, fix = self.described("kimi")
+                if name in oauth_only:
+                    self.assertEqual(status, "ok")
+                    self.assertEqual(self.seat("kimi").api_mode, "anthropic_messages")
+                    continue
                 self.assertEqual(status, "warn")
                 for said in (f"{module}.{name}", "with a Kimi Code key", "will be held"):
                     self.assertIn(said, detail)

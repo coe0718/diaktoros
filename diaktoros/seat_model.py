@@ -1075,13 +1075,30 @@ def _endpoint_problem(profile: str, wire: dict) -> str:
     return ""
 
 
+_OAUTH_ONLY_MESSAGES_NAMES = ("._OAUTH_ONLY_BETAS", "._get_claude_code_version")
+_NON_OAUTH_ONLY_MESSAGES_NAMES = ("._auth_style",)
+
+
+def _may_be_claude_oauth(provider: str, url: str) -> bool:
+    """Whether a Messages-wire seat could take Hermes's Claude subscription branch."""
+    if (provider or "").strip().lower() in ANTHROPIC_ALIASES:
+        return True
+    return (urlsplit((url or "").strip().lower()).hostname or "") == "api.anthropic.com"
+
+
 def _messages_drift(wire: dict, url: str) -> str:
     """The Hermes names a turn on the Messages wire would miss, or "", for a seat that is on that
-    wire or may be. One of them is only for Kimi: by the provider, or by the ``url`` it uses."""
+    wire or may be. Subscription-only names matter only when the seat can take the Claude OAuth
+    branch, and ``_attribution_headers`` only for Kimi (by provider or ``url``)."""
     if wire["api_mode"] != "anthropic_messages" and not wire["may_speak"]:
         return ""
     kimi = provider_family(wire["provider"]) == "kimi-coding" or "kimi" in url.lower()
-    return ", ".join(name for name in wire["lacks"] if "._attribution_headers" not in name or kimi)
+    oauth = _may_be_claude_oauth(wire["provider"], url)
+    return ", ".join(
+        name for name in wire["lacks"]
+        if ("._attribution_headers" not in name or kimi)
+        and (oauth or not any(part in name for part in _OAUTH_ONLY_MESSAGES_NAMES))
+    )
 
 
 def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
@@ -1101,9 +1118,20 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
     shown = (entry or {}).get("url") or wire["base_url"]
     lacks = _messages_drift(wire, shown)
     if lacks and mode == "anthropic_messages":
-        return _describe_fallback(legacy, seat, f"profile {profile}: {requested} speaks the Anthropic "
-                                  f"Messages API, and this Hermes lacks {lacks}, which a turn on it "
-                                  "needs", DRIFT_FIX)
+        branch_only = _OAUTH_ONLY_MESSAGES_NAMES + _NON_OAUTH_ONLY_MESSAGES_NAMES
+        if _may_be_claude_oauth(requested, shown) and all(
+            any(suffix in name for suffix in branch_only)
+            for name in (part.strip() for part in lacks.split(","))
+        ):
+            reason = (f"profile {profile}: {requested} speaks the Anthropic Messages API, and this "
+                      f"Hermes lacks {lacks}, which a turn on it may need (depending on whether "
+                      "its credential is a Claude subscription token or an API key)")
+            if not legacy:
+                return ("fail", f"{reason}; the {seat} turn may be held", DRIFT_FIX, None)
+        else:
+            reason = (f"profile {profile}: {requested} speaks the Anthropic Messages API, and this "
+                      f"Hermes lacks {lacks}, which a turn on it needs")
+        return _describe_fallback(legacy, seat, reason, DRIFT_FIX)
     detail = (f"profile {profile}: {requested} / {wire['model']}"
               + (f" via {urlsplit(shown).hostname}" if shown else "")
               + f" [{mode}, {label}]")

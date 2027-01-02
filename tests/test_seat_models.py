@@ -1329,11 +1329,35 @@ class ProviderExtras(Base):
     def test_a_name_only_kimi_needs_is_missed_by_every_kimi_seat(self):
         name = "agent.anthropic_adapter._attribution_headers"
         for provider, url, told in (("moonshot", "", name), ("kimi-cn", "", name), ("minimax", "", ""),
-                                    ("custom:moon", "https://api.kimi.com/coding", name)):
+                                    ("custom:moon", "https://api.kimi.com/coding", name),
+                                    ("custom:kimi-gw", "https://gw.test/anthropic", "")):
             with self.subTest(provider):
                 wire = {"api_mode": "anthropic_messages", "may_speak": "", "lacks": [name],
                         "provider": provider}
                 self.assertEqual(seat_model._messages_drift(wire, url), told)
+
+    def test_subscription_only_names_are_skipped_for_non_anthropic_seats(self):
+        # #4011: _OAUTH_ONLY_BETAS and _get_claude_code_version are only read on the Claude OAuth
+        # branch; non-Anthropic Messages-wire seats must not be failed over them.
+        for name in ("agent.anthropic_adapter._OAUTH_ONLY_BETAS",
+                     "agent.anthropic_adapter._get_claude_code_version"):
+            for provider, url, told in (
+                ("minimax", "", ""),
+                ("opencode-zen", "", ""),
+                ("kimi-coding", "", ""),
+                ("anthropic", "", name),
+                ("custom:acme", "https://api.anthropic.com", name),
+            ):
+                with self.subTest(name=name, provider=provider, url=url):
+                    wire = {"api_mode": "anthropic_messages", "may_speak": "", "lacks": [name],
+                            "provider": provider}
+                    self.assertEqual(seat_model._messages_drift(wire, url), told)
+        auth_style = "agent.anthropic_adapter._auth_style"
+        for provider in ("minimax", "opencode-zen", "anthropic"):
+            with self.subTest(name=auth_style, provider=provider):
+                wire = {"api_mode": "anthropic_messages", "may_speak": "", "lacks": [auth_style],
+                        "provider": provider}
+                self.assertEqual(seat_model._messages_drift(wire, ""), auth_style)
 
     def test_an_explicit_api_mode_beats_a_provider_or_host_match(self):
         # runtime_provider: a configured model.api_mode beats URL detection and the overlay's
