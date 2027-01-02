@@ -234,12 +234,24 @@ def _locked():
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
+# The sections every reader and writer of the file takes as a table. One written in another
+# shape (a list, a string) is unreadable, so it reads as absent like the rest of the file:
+# ``held`` and ``_day_count`` call ``.get`` on theirs, ``hold`` and ``clear_unavailable``
+# write into theirs, and none of them may stop a turn on a guess (the module docstring).
+_SECTIONS = ("holds", "unavailable", "provider_failures", "turns", "tokens")
+
+
 def _load(file) -> dict:
     try:
         data = json.loads(file.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):    # missing, torn, or nested too deep
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    for section in _SECTIONS:
+        if section in data and not isinstance(data[section], dict):
+            data[section] = {}
+    return data
 
 
 def _save(file, data: dict) -> None:
