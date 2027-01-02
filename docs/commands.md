@@ -2041,8 +2041,9 @@ passed its check when the backup started, a watchdog sweep included, is waited f
 still catch one in flight: `restore` handles that (see `restore`).
 
 The archive holds the routes' HMAC secrets, so restored hooks keep working; the command warns
-about that, and the secrets are never printed. It leaves out GitHub tokens (PATs), Hermes
-profiles and model logins.
+about that, and the secrets are never printed. It leaves out GitHub tokens (PATs) and App private
+keys, Hermes profiles and model logins. A token or key file that a loop names is left out also
+when it is kept in a directory the backup archives, and is named in the `left out` line.
 
 It leaves out the caches the host builds again: `deps/`, `isolated-runs/` and `ci-cache/`
 directly in a loop's state directory. They can be gigabytes, and every gate and sweep waits while
@@ -2142,9 +2143,11 @@ usage: hermes dk restore FILE [options]
 <!-- /usage -->
 
 It holds `migrate`'s pause marker for its run (gates defer, the worker
-claims nothing), refuses to overwrite existing files, routes or the watchdog job without
+claims nothing), refuses to overwrite existing files or routes without
 `--force`, rewrites the shims, and recreates the watchdog job through `hermes cron` and reads it
-back. It checks that the token files the loops name exist and lists any that are missing.
+back. A watchdog job this host has is kept. Where it has none, the schedule and the place its
+messages go to come from the archive, so the dry run names both: check them. A file this host has
+and the archive does not is left as it is. It checks that the token files the loops name exist and lists any that are missing.
 It reads the archive back like `backup --verify` before it writes anything, with or without
 `--dry-run` or `--force`, and exits `2`, `NOT RESTORABLE`, if it cannot. It works on a private copy
 in the system's temporary directory, so what it checked is what it puts back. Exit `1` means a step
@@ -2232,6 +2235,7 @@ An archive is treated as outside input. `restore` refuses it (exit `2`, nothing 
   machine, so check it in the dry run before you allow it. Only the exact directory you name is
   written: naming a parent allows nothing;
 - a loop file in it does not load;
+- its watchdog job is not one this plugin writes: another name, or no schedule or destination;
 - a route in it is not one of this plugin's gates, or names one of its scripts but carries
   fields the plugin would not write for it: a different `prompt`, `events`, `profile`,
   `host`, `deliver` or `deliver_extra`, delivery-only mode on a seat, or `enabled: false`. The

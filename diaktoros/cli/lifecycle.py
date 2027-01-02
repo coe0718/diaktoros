@@ -657,8 +657,8 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
     caches = [name for name in names if name.endswith("/")]
     lines = []
     if files:
-        lines.append(f"left out ({len(files)} file(s): a writer's in-progress temp files, or "
-                     "files removed while the backup ran): "
+        lines.append(f"left out ({len(files)} file(s): a writer's in-progress temp files, "
+                     "token and key files, or files removed while the backup ran): "
                      + ", ".join(files[:5]) + (" ..." if len(files) > 5 else ""))
     if caches:
         lines.append(f"left out ({len(caches)} cache director{'y' if len(caches) == 1 else 'ies'} "
@@ -766,7 +766,7 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
         except (backup.BackupError, OSError, config.ConfigError) as exc:    # as the snapshot (#3862)
             print("\n".join([*lines, f"restore: REFUSED — {undo}{exc}", unwritten]))
             return 2
-        print("\n".join([*lines, unwritten]))
+        print("\n".join([*lines, *restore_checks.watchdog_line(manifest), unwritten]))
         return 0
     # Everything a restore writes that makes a loop an install (its files, then its routes,
     # shims and watchdog job) goes back with the host's install lock held, as one step no

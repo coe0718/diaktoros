@@ -275,6 +275,66 @@ class LinkToNothing(Fixture):
                 self.refused(f"cannot back up symlinked host file {item} (-> {target}); put the "
                              "file itself there and back up again", linked(item))
 
+    def test_each_dry_run_tries_what_its_backup_would_read_and_write(self):
+        """#4132: what is listed was examined and not opened, so a dry run went ahead where the
+        backup would stop on a file it may not read."""
+        good = self.root / "good.tar.gz"
+        backup.create(good)
+        queue, ledger = self.state / "queue.json", config.host_path("ledger")
+        reading, access, held = backup_walk._open, os.access, ledger.read_bytes()
+
+        def unreadable(source):
+            if Path(source) == queue:
+                raise PermissionError(errno.EACCES, "Permission denied", str(source))
+            return reading(source)
+        for name, patch, why in (
+                ("a state file", mock.patch.object(backup_walk, "_open", unreadable), f"cannot read {queue}"),
+                ("the ledger", contextlib.nullcontext(), f"cannot read the run ledger {ledger}: it is not SQLite"),
+                ("the place", mock.patch.object(os, "access", lambda path, mode, **kw: (
+                    False if Path(path) == config.home() else access(path, mode, **kw))),
+                 f"cannot write in {config.home()}")):
+            if name == "the ledger":
+                ledger.write_bytes(b"not a database at all")
+            before = sorted(self.root.rglob("*"))
+            for command, kw in ((cli.cmd_migrate, {}),
+                                (cli.cmd_restore, {"file": str(good), "force": True})):
+                with self.subTest(name, command=command.__name__), patch:
+                    code, text = self.run_cmd(command, dry_run=True, **kw)
+                    self.assertEqual(code, 2, text)
+                    self.assertIn(why, text)
+            self.assertEqual(sorted(self.root.rglob("*")), before, "a dry run makes no file")
+            ledger.write_bytes(held)
+
+    def test_a_loops_token_and_key_files_are_left_out_wherever_they_are(self):
+        """#4136: the docs say no archive holds them, and one kept in a state directory was."""
+        loop_file = config.config_dir() / "one.json"
+        pat, key = self.state / "reviewer.pat", self.state / "deep" / "app.pem"
+        key.parent.mkdir()
+        for path in (pat, key):
+            path.write_text("FAKE-SECRET")
+            path.chmod(0o600)
+        os.link(pat, self.state / "copy-of-it")            # another name of the same file
+        old = self.root / "old.tar.gz"
+        backup.create(old)                                 # no loop names them yet: as before
+        loop_file.write_text(json.dumps({**json.loads(loop_file.read_text()),
+                                         "tokens": {"reviewer": str(pat), "fixer": "hermes"},
+                                         "apps": {"an-app[bot]": {"app_id": 1, "key_file": str(key)}}}))
+        out = self.root / "b.tar.gz"
+        code, text = self.run_cmd(cli.cmd_backup, out=str(out), keep=None, verify=None)
+        self.assertEqual(code, 0, text)
+        names = [str(pat), str(key), str(self.state / "copy-of-it")]
+        self.assertEqual(self.archived(out) & set(names), set())
+        self.assertIn(str(self.state / "queue.json"), self.archived(out))
+        line = next(line for line in text.splitlines() if "token and key files" in line)
+        for name in names:
+            self.assertIn(name, line)
+        # An archive that holds one is restored as it is, and its undo holds what it replaced.
+        pat.write_text("NEWER-SECRET")
+        code, text = self.run_cmd(cli.cmd_restore, file=str(old), dry_run=False, force=True)
+        self.assertEqual((code, pat.read_text()), (0, "FAKE-SECRET"), text)
+        [undo] = backup.backups_dir().glob("diaktoros-pre-restore-*")
+        self.assertIn(str(pat), self.archived(undo))
+
     def test_each_dry_run_answers_as_the_real_run_when_the_backup_would_be_refused(self):
         """#4054: ``migrate``'s said it would go ahead, and ``restore``'s refused for a backup the
         restore does not take, with nothing of the archive's on the host yet."""

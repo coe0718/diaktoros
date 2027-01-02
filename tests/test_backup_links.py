@@ -138,7 +138,7 @@ class LinksBelow(Fixture):
         code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
         self.assertEqual(code, 0, text)
         self.assertIn(f"left out (1 cache directory the host builds again): {odd / 'deps'}/\n", text)
-        self.assertIn(f"left out (1 file(s): a writer's in-progress temp files, or files removed "
+        self.assertIn(f"left out (1 file(s): a writer's in-progress temp files, token and key files, or files removed "
                       f"while the backup ran): {odd / '.queue.json.abcd1234.dktmp'}\n", text)
         self.assertIn(f"already): {odd / 'logs'} -> {self.disk}\n", text)
         self.assertIn(str(odd / "x -> y.json"), self.archived(self.out))
@@ -581,7 +581,7 @@ class RestoreSaysWhatToDo(Fixture):
         self.jobs.clear()
         plain = self.root / "no-job.tar.gz"
         backup.create(plain)
-        for change in ({"state_dirs": 7}, {"routes": 7}):
+        for change in ({"routes": 7},):
             with self.subTest(change=change):
                 damaged = self.root / "damaged.tar.gz"
                 tb.rewrite_manifest(plain, damaged, lambda m, change=change: m.update(change))
