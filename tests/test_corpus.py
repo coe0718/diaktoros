@@ -192,6 +192,29 @@ class LiveReview(unittest.TestCase):
             _, seen = self._run({"id": "c", "pr": 7, "findings": []}, [{"body": "x"}], loop)
         self.assertNotIn(LEAK, seen["kw"]["prompt"])
 
+    def test_prompt_carries_no_issue_already_filed_from_the_pr(self):
+        from unittest import mock
+        from diaktoros import filing_match, run_supervisor
+        from diaktoros.run_supervisor import ledger_schema
+        from diaktoros.state import ledger
+        with tempfile.TemporaryDirectory() as tmp:
+            db = pathlib.Path(tmp) / "ledger.sqlite"
+            with ledger.connect(db) as con:
+                con.executescript(ledger_schema.SCHEMA)
+                ledger_schema.migrate(con)
+                con.execute("INSERT INTO filed_issues (run_id, seq, repo, pr, head, title, "
+                            "title_key, depth, state, issue_number, created, updated, place) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            ("r", 1, "o/r", 7, "OLD", LEAK, "leak", 0, "posted", 99,
+                             1, 1, "a.py:1"))
+            row = {"repo": "o/r", "pr": 7, "seat": "reviewer"}
+            with mock.patch.object(run_supervisor, "production_ledger", return_value=db):
+                self.assertIn(f"#99 {LEAK} (`a.py:1`)",
+                              filing_match.already_filed_section(LOOP, row))
+                _, seen = self._run({"id": "c", "pr": 7, "findings": []}, [{"body": "x"}])
+        self.assertNotIn("## Issues already filed from this PR", seen["kw"]["prompt"])
+        self.assertNotIn(LEAK, seen["kw"]["prompt"])
+
     def test_a_case_at_an_earlier_head_is_refused_not_missed(self):
         # replay() must not turn it into an all-missed result.
         case = {"id": "c", "pr": 7, "head": "OLD", "findings": [{"id": "x", "pattern": "x"}]}
